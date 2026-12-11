@@ -1,0 +1,19 @@
+.DS_Store
+/.build
+/Packages
+xcuserdata/
+DerivedData/
+.swiftpm/configuration/registries.json
+.swiftpm/xcode/package.xcworkspace/contents.xcworkspacedata
+.netrc
+
+/xtool
+
+# 模型权重与下载缓存（绝不入库）
+*.gguf
+Models/
+# 构建产物 / 二进制
+*.o
+*.a
+# 调试临时文件
+scripts/_*

@@ -1,0 +1,5 @@
+module llama {
+    header "mn_shim.h"
+    link "llama"
+    export *
+}
