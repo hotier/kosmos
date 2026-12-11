@@ -1,6 +1,6 @@
 # MoneyNote 开发文档
 
-原生 SwiftUI 记账 App（iOS 26+ / Liquid Glass）。数据本地优先，支持多账本、手动记账、截图 AI 识别记账、预算超支预警、多维度统计与 CSV 导出。功能对齐 BeeCount，UI 采用 iOS 26 液态玻璃设计语言。
+原生 SwiftUI 记账 App（iOS 26+ / Liquid Glass）。数据本地优先，支持多账本、手动记账、截图 AI 识别记账、预算超支预警、多维度统计与 CSV 导出。**截图识别支持端侧离线 AI**（llama.cpp/mtmd + 可下载视觉模型 + 系统模型 + 规则引擎，全离线可用）。功能对齐 BeeCount，UI 采用 iOS 26 液态玻璃设计语言。
 
 ---
 
@@ -32,8 +32,21 @@ MoneyNote/
     │   ├── Theme.swift                # 设计系统（语义色/卡片/金额格式化）
     │   └── Theme+GlassComponents.swift# 液态玻璃组件：GlassCard/GlassMenuButton/GlassCircleButton/GlassSegmented
     ├── AI/
-    │   ├── AIExtractor.swift          # 本地 Vision OCR + 云端多模态 + 自动路由
-    │   └── PromptBuilder.swift        # 云端 Prompt（多笔 / AA / 币种）
+    │   ├── AIExtractor.swift          # 统一入口：本地引擎 / 云端多模态 / 自动路由
+    │   ├── PromptBuilder.swift        # 云端 + 本地（按模型族）Prompt
+    │   └── LocalAI/                   # 端侧离线 AI
+    │       ├── LocalAIEngine.swift    # 引擎协议 + 统一路由 + 降级链
+    │       ├── MiniCPMVEngine.swift    # 离线小模型（经 llama.cpp/mtmd，多模态）
+    │       ├── FoundationModelsEngine.swift # iOS26 系统模型（FoundationModels）
+    │       ├── RuleNLEngine.swift      # 规则引擎：Vision OCR + 正则/中文数字/日期 + 截图提取
+    │       ├── LlamaBridge.swift       # 纯 C 桥接 llama/mtmd（import llama）
+    │       ├── ModelCatalog.swift      # 离线模型清单（视觉 GGUF，<2GB，魔搭镜像）
+    │       ├── ModelDownloadManager.swift # 下载/断点续传/校验/暂停/删除
+    │       ├── DiagnosticLog.swift     # 全局诊断日志（设置→关于→诊断日志）
+    │       └── RuleEngineRegression.swift # 规则引擎回归用例
+    ├── llama/                          # 纯 C 桥接层（SwiftPM target「MNShim」）
+    │   ├── mn_shim.cpp                 # llama.cpp + mtmd 的多模态推理封装
+    │   └── include/                    # mn_shim.h + llama/ggml/mtmd 头 + module.modulemap
     └── Views/
         ├── Components.swift           # 共享组件：TransactionRow / CategoryChip / MonthPickerMenu / EmptyStateView
         ├── HomeView.swift             # 主页：大额卡+预算环+隐私眼、按天明细、悬浮记一笔胶囊（图1风格）
@@ -70,6 +83,29 @@ MoneyNote/
 - **外观 / 通知**：跟随系统 / 浅色 / 深色；每日记账提醒（可设时间）+ 预算超支预警。
 - **首页大额卡**：支出大数字 + 隐私遮挡（眼睛）+ 预算环 + 收入/结余，月预算一键设置。
 - **首次启动**：自动生成示例流水。
+
+---
+
+## 一·五、端侧离线 AI（实现要点）
+
+### 推理后端：官方 llama.xcframework
+- `Package.swift` 用 `.binaryTarget` 远程拉取官方 `llama-*.xcframework`（含 Metal，真机 GPU offload、模拟器 CPU）。
+- 换版本只改 `url` 与 `checksum`（checksum = 下载 zip 的 SHA256；需 ≥ b9049 以支持 mtmd/MiniCPM-V）。
+- `Sources/llama/mn_shim.cpp` 把 llama.cpp + mtmd 的多模态推理封装为纯 C 接口（`mn_load / mn_gen_text / mn_gen_image / mn_free`），Swift 通过 `import llama` 调用，屏蔽版本差异。
+
+### 模型下载（不进安装包）
+- 清单见 `ModelCatalog.swift`，均视觉 GGUF、下载体积 <2GB，用 ModelScope 魔搭镜像（国内可达）。
+- 用户「设置 → 离线模型」手动下载到 `Application Support/Models/<id>/`；`ModelDownloadManager` 支持断点续传、SHA256 校验、暂停/续传/删除。
+- 未下载/未启用时自动降级到系统模型或规则引擎，绝不报错。
+
+### 截图识别策略
+- 优先 **Vision OCR + 规则提取**（`RuleNLEngine.extractBillFromScreenshot`）：读数字准、快、跨 App。
+- OCR 无结果再降级到视觉小模型（`MiniCPMVEngine`，经 `LlamaBridge` → `mn_gen_image`）。
+
+### 构建时框架嵌入（重要）
+`scripts/build_wsl.sh` 在 `xtool dev build` 之后、打包 ipa 之前：
+1. 把 `.build/.../llama.framework` 拷入 `xtool/MoneyNote.app/Frameworks/`（否则真机 dyld 找不到 `@rpath/llama.framework/llama`）。
+2. 用 `plutil` 向 `Info.plist` 注入 `NSCameraUsageDescription` / `NSPhotoLibraryUsageDescription`（相机/相册权限）。
 
 ---
 
@@ -170,8 +206,12 @@ xtool dev run           # 构建并部署
 - 票据图片存 `ApplicationSupport/Receipts/`，交易只保存相对文件名。
 
 ### AI 识别
-- 三模式：`本地`（Vision OCR + 正则兜底）/ `云端`（OpenAI 兼容多模态）/ `自动`（本地优先，失败转云端）。
+- 三模式：`本地` / `云端`（OpenAI 兼容多模态）/ `自动`（有 Key 云端优先，否则本地）/ `关闭`。
+- 本地模式引擎降级链：**离线小模型（MiniCPM-V 等）→ 系统模型（iOS26 FoundationModels）→ 规则引擎（Vision OCR）**，全设备兜底可用。
+- 截图识别优先「Vision OCR + 规则提取」（快、跨 App、零下载），OCR/规则无结果再降级到视觉小模型。
+- 离线小模型经官方 `llama.xcframework`（llama.cpp + mtmd）端侧推理；**模型权重不进安装包**，由用户在「设置 → 离线模型」按需下载到沙盒。
 - 默认云端为智谱 GLM-4V，可换任意 OpenAI 兼容服务。API Key 存本地设置。
+- 识别明细（OCR 全文 / 模型原始输出 / 笔数 / 耗时）可在 **设置 → 关于 → 诊断日志** 查看与复制。
 
 ---
 
