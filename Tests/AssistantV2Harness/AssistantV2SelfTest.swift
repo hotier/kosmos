@@ -26,6 +26,7 @@ enum AssistantV2SelfTest {
         checkRuleIntents(&result, now: now)
         checkFollowUps(&result, now: now)
         checkContextInheritanceAndGrammar(&result, now: now)
+        checkSynthesisEnrichmentAndGuard(&result, now: now)
         checkAutoPostGuard(&result, now: now)
         return result
     }
@@ -1813,6 +1814,114 @@ enum AssistantV2SelfTest {
                    && definedRules.contains("inheritMember")
                    && undefinedRules.isEmpty,
                "GBNF 语法含 operations/type 约束且所有引用规则已定义（未定义：\(undefinedRules)）")
+    }
+
+    private static func checkSynthesisEnrichmentAndGuard(_ result: inout Result, now: Date) {
+        // 1. 新问题“12月花钱主要用来干嘛了”应确定性走分类统计，而不是只证明细交由模型算术
+        let categoryIntent = AssistantRuleIntentParser.parse(
+            "12月花钱主要用来干嘛了",
+            now: now,
+            categories: Category.defaults,
+            accounts: Account.defaults
+        )?.operations.first
+        expect(&result,
+               categoryIntent?.type == "query_categories"
+                   && categoryIntent?.kind == "expense"
+                   && categoryIntent?.start == "2026-12-01"
+                   && categoryIntent?.end == "2026-12-31",
+               "“12月花钱主要用来干嘛了”确定性解析为 12 月支出分类统计")
+
+        // 2. 综合分析前的事实补全
+        let detailOnly = AssistantOperationDTO(
+            type: "query_transactions",
+            start: "2026-12-01",
+            end: "2026-12-31",
+            kind: "expense",
+            limit: 20
+        )
+        let enriched = AssistantSynthesisEnricher.enrich(
+            [detailOnly],
+            question: "12月花钱主要用来干嘛了",
+            thinking: false
+        )
+        let summaryOp = enriched.first { $0.type == "query_summary" }
+        let categoriesOp = enriched.first { $0.type == "query_categories" }
+        expect(&result,
+               enriched.count == 3
+                   && enriched.last?.type == "query_transactions"
+                   && summaryOp?.start == "2026-12-01"
+                   && summaryOp?.end == "2026-12-31"
+                   && summaryOp?.kind == "expense"
+                   && categoriesOp?.start == "2026-12-01"
+                   && categoriesOp?.end == "2026-12-31"
+                   && categoriesOp?.kind == "expense"
+                   && categoriesOp?.limit == 10,
+               "仅明细查询的综合分析自动补全同口径汇总与分类统计")
+
+        let alreadyAggregated = [
+            AssistantOperationDTO(type: "query_summary", period: "this_month", kind: "expense"),
+            AssistantOperationDTO(type: "query_categories", period: "this_month", kind: "expense", limit: 10),
+        ]
+        expect(&result,
+               AssistantSynthesisEnricher.enrich(
+                   alreadyAggregated,
+                   question: "这个月主要花在哪",
+                   thinking: false
+               ).count == 2,
+               "已有汇总与分类统计时不重复补全")
+
+        let writeOperation = AssistantOperationDTO(type: "add_transaction", kind: "expense", amount: 25)
+        expect(&result,
+               AssistantSynthesisEnricher.enrich(
+                   [writeOperation],
+                   question: "昨天午餐 25 元",
+                   thinking: false
+               ).count == 1,
+               "写操作不触发事实补全")
+
+        // 3. 综合回答事实一致性守卫
+        let factsJSON = """
+        [{"operationType":"query_summary","facts":{"kind":"expense","expenseCents":45890,"expenseCount":8,"incomeCents":0,"incomeCount":0}},
+         {"operationType":"query_categories","facts":{"kind":"expense","totalCents":45890,"matchingCount":8,"rows":[
+           {"category":"购物","amountCents":25900,"sharePercent":56.4,"count":1},
+           {"category":"餐饮","amountCents":15590,"sharePercent":34.0,"count":6},
+           {"category":"娱乐","amountCents":3200,"sharePercent":7.0,"count":1},
+           {"category":"交通","amountCents":1200,"sharePercent":2.6,"count":1}
+         ]}}]
+        """
+        let goodAnswer = """
+        2026 年 12 月共 8 笔支出，合计 458.90 元。其中购物 259.00 元（占比 56.4%），餐饮 155.90 元（占比 34.0%，共 6 笔），娱乐 32.00 元（占比 7.0%），交通 12.00 元（占比 2.6%）。
+        """
+        expect(&result,
+               AssistantAnswerConsistencyGuard.check(answer: goodAnswer, factsJSON: factsJSON) == nil,
+               "与事实一致的金额/占比/笔数通过一致性守卫")
+
+        let badShare = """
+        2026 年 12 月，合计支出 498.20 元。其中，餐饮支出占比最高，为 100.00%；娱乐支出占比次之，为 6.41%。
+        """
+        expect(&result,
+               AssistantAnswerConsistencyGuard.check(answer: badShare, factsJSON: factsJSON) != nil,
+               "截图中的 100% 占比与错误合计被一致性守卫拦截")
+
+        let badCount = "2026 年 12 月共 9 笔支出，合计 458.90 元，餐饮 155.90 元（占比 34.0%）。"
+        expect(&result,
+               AssistantAnswerConsistencyGuard.check(answer: badCount, factsJSON: factsJSON) != nil,
+               "汇总笔数与事实不符时被一致性守卫拦截")
+
+        let badPercentOnly = "餐饮占比 100.0%，购物占比 56.4%。"
+        expect(&result,
+               AssistantAnswerConsistencyGuard.check(answer: badPercentOnly, factsJSON: factsJSON) != nil,
+               "事实之外的自算百分比被拦截")
+
+        let summaryOnlyFacts = """
+        [{"operationType":"query_summary","facts":{"kind":"expense","expenseCents":45890,"expenseCount":8}}]
+        """
+        expect(&result,
+               AssistantAnswerConsistencyGuard.check(
+                   answer: "本月支出 458.90 元，共 8 笔，比上月增长约 20%。",
+                   factsJSON: summaryOnlyFacts
+               ) == nil,
+               "事实未提供占比时不误拦模型给出的近似增长率")
     }
 
     private static func checkAutoPostGuard(_ result: inout Result, now: Date) {

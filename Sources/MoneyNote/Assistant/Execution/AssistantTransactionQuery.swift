@@ -346,6 +346,7 @@ enum AssistantCategoryQuery {
     struct Row {
         let category: Category?
         let amountCents: Int
+        let count: Int
     }
 
     struct Result {
@@ -381,15 +382,19 @@ enum AssistantCategoryQuery {
             )
         }
 
-        var totals: [String: Int] = [:]
+        var totals: [String: (amount: Int, count: Int)] = [:]
         for transaction in matched.rows {
             let categoryID = store.category(transaction.categoryId)?.id ?? "__uncategorized__"
-            totals[categoryID, default: 0] += abs(transaction.amountCents)
+            var entry = totals[categoryID] ?? (0, 0)
+            entry.amount += abs(transaction.amountCents)
+            entry.count += 1
+            totals[categoryID] = entry
         }
-        let rows = totals.map { categoryID, amount in
+        let rows = totals.map { categoryID, value in
             Row(
                 category: categoryID == "__uncategorized__" ? nil : store.category(categoryID),
-                amountCents: amount
+                amountCents: value.amount,
+                count: value.count
             )
         }.sorted { left, right in
             if left.amountCents != right.amountCents {
@@ -402,7 +407,7 @@ enum AssistantCategoryQuery {
         return Result(
             rows: rows,
             matchingCount: matched.matchingCount,
-            totalCents: rows.reduce(0) { $0 + $1.amountCents },
+            totalCents: rows.reduce(0) { $0 + $1.amountCents }, // row.amountCents totals per category
             range: matched.range,
             filters: filters,
             issue: nil

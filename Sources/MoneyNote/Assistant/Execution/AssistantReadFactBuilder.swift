@@ -147,12 +147,14 @@ enum AssistantReadFactBuilder {
             return scopePayload(operation, store: store)
         }
         let summary = store.summary(start: range.start, end: range.end)
-        let transfers = store.transactions(inStart: range.start, end: range.end)
-            .filter { $0.type == .transfer }
+        let transactions = store.transactions(inStart: range.start, end: range.end)
+        let transfers = transactions.filter { $0.type == .transfer }
         var result = scopePayload(operation, store: store, range: range)
         result["kind"] = operation.kind ?? "both"
         result["incomeCents"] = summary.income
         result["expenseCents"] = summary.expense
+        result["incomeCount"] = transactions.filter { $0.type == .income }.count
+        result["expenseCount"] = transactions.filter { $0.type == .expense }.count
         result["balanceCents"] = summary.income - summary.expense
         result["transferCount"] = transfers.count
         result["transferCents"] = transfers.reduce(0) { $0 + abs($1.amountCents) }
@@ -185,6 +187,7 @@ enum AssistantReadFactBuilder {
             var item: [String: Any] = [
                 "category": row.category?.name ?? "未分类",
                 "amountCents": row.amountCents,
+                "count": row.count,
             ]
             if total > 0 {
                 let percent = Double(row.amountCents) / Double(total) * 100

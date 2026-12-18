@@ -127,6 +127,7 @@ enum AssistantPromptBuilder {
         “今年10月/2026年10月/10月”是一个完整自然月，按速查填该月1日到月末的 start,end，勿填成 this_year。
         “每月趋势/逐月变化/最近几个月怎么变”用 query_monthly_trend，先筛交易再按月汇总，勿用多个 query_summary；明确范围加走势/趋势/变化同样用它；同时问收支趋势输出 income、expense 两条。
         “哪个分类花得最高”用 query_categories 且 limit=1；“最高的一笔交易”用 query_top，并保留 expense 或 income。
+        “主要花在什么/主要用来干嘛/消费构成/花在哪类”问的是分类汇总，用 query_categories（可同时加 query_summary 给出合计），不要用 query_transactions 让回答方自行汇总。
         分析、归因、建议必须先查事实，不能只 reply：如“我要怎么省钱”先查 query_summary(this_month,expense)、query_categories(this_month,expense,limit=5)、query_monthly_trend(last_3_months,expense)，系统执行后再分析。
         “为什么本月比上月花多/开销高”查本月与上月 query_summary、query_categories，并加本月 query_top(limit=5)，不能自行推测。
         多个过滤条件按 AND 组合；query 搜索商户、商品、备注、标签、分类或金额关键词。
@@ -180,7 +181,7 @@ enum AssistantPromptBuilder {
         update_transaction: target{id|amount|merchant|date|query},changes{amount|type|category|account|merchant|note|date}
         delete_transaction: target{id|amount|merchant|date|query}；set_budget: month,total(元)；reply: text
 
-        规则：相对日期填 period 或 start,end，不自行计算；近/本月/上月等必须填时间，仅“全部时间/所有记录”可省略；“今年10月/2026年10月/10月”是完整自然月，填1日至月末；趋势用 query_monthly_trend，同时收支趋势输出两条；“哪个分类花得最高”用 query_categories limit=1，“最高的一笔”用 query_top；分析/归因/建议先查事实再回复；过滤按 AND，query 搜关键词；add_transaction 的 date 填 today、yesterday 或 yyyy-MM-dd。
+        规则：相对日期填 period 或 start,end，不自行计算；近/本月/上月等必须填时间，仅“全部时间/所有记录”可省略；“今年10月/2026年10月/10月”是完整自然月，填1日至月末；趋势用 query_monthly_trend，同时收支趋势输出两条；“哪个分类花得最高”用 query_categories limit=1，“最高的一笔”用 query_top；“主要花在什么/主要用来干嘛/消费构成”用 query_categories 并配 query_summary，不要只查 query_transactions；分析/归因/建议先查事实再回复；过滤按 AND，query 搜关键词；add_transaction 的 date 填 today、yesterday 或 yyyy-MM-dd。
         上下文：指代上一轮结果时继承其时间与类型；追问明细/用途用 query_transactions；只改部分条件可写 {"type":"...","inherit":true,...变化字段}，系统补全其余条件。每个操作第一个字段必须是 type。
         \(makeDateCatalog(now: now))
         今天是 \(today)。

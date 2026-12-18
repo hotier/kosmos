@@ -212,6 +212,20 @@ final class AssistantPipeline {
             }
         }
 
+        // 综合分析前补全确定性聚合事实：若本轮只有明细类查询，补上同口径的
+        // query_summary / query_categories，避免让模型自行从明细行里做算术。
+        let predictedSynthesis = AssistantRequestRouter.shouldSynthesizeAnswer(
+            question: question,
+            readOperationCount: validated.operations.filter {
+                AssistantReadFactBuilder.isReadOperation($0.type)
+            }.count,
+            completedOperationCount: validated.operations.count,
+            thinking: thinking
+        )
+        let operationsToRun = predictedSynthesis
+            ? AssistantSynthesisEnricher.enrich(validated.operations, question: question, thinking: thinking)
+            : validated.operations
+
         var executor = AssistantOperationExecutor(
             now: now,
             captureLocation: captureLocation
@@ -222,7 +236,7 @@ final class AssistantPipeline {
         var readOperations: [AssistantOperationDTO] = []
         var lastEmittedCommitID: String?
 
-        for (operationIndex, operation) in validated.operations.enumerated() {
+        for (operationIndex, operation) in operationsToRun.enumerated() {
             if isCancelled?() == true {
                 return finishCancelled()
             }
@@ -307,7 +321,7 @@ final class AssistantPipeline {
                 question: question,
                 factsJSON: wrappedFacts,
                 currentBookName: store.currentBookName,
-                queryScope: queryScopeText(validated.operations),
+                queryScope: queryScopeText(operationsToRun),
                 history: history,
                 thinking: thinking,
                 onPartial: { [weak self] partial in
@@ -320,7 +334,21 @@ final class AssistantPipeline {
             )
             switch synthesized {
             case .success(let answer):
-                finalText = answer.text
+                if let issue = AssistantAnswerConsistencyGuard.check(
+                    answer: answer.text,
+                    factsJSON: wrappedFacts
+                ) {
+                    diagLog(
+                        "AssistantPipeline",
+                        "综合回答与账本事实不一致，已回退确定性查询结果：\(issue)",
+                        category: .ai,
+                        level: .warn
+                    )
+                    emit(.validationError, "综合回答与账本事实不一致，已回退为查询结果")
+                    finalText = answers.joined(separator: "\n\n")
+                } else {
+                    finalText = answer.text
+                }
             case .failure(.cancelled):
                 return finishCancelled()
             case .failure(let error):
@@ -328,7 +356,7 @@ final class AssistantPipeline {
             }
         }
         if !shouldSynthesize || finalText == answers.joined(separator: "\n\n") {
-            if let comparison = comparisonSummary(validated.operations, store: store) {
+            if let comparison = comparisonSummary(operationsToRun, store: store) {
                 finalText += "\n\n" + comparison
             }
         }

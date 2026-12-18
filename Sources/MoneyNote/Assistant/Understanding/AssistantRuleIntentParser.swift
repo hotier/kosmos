@@ -1582,7 +1582,11 @@ enum AssistantRuleIntentParser {
             .contains(where: question.contains)
         let whereSpent = ["花哪", "花在哪里", "钱都花", "消费都去哪", "支出都去哪"]
             .contains(where: question.contains)
-        return direct || whereSpent
+        let purpose = [
+            "用来干嘛", "主要用来", "主要花", "花在什么", "花在啥", "钱花在",
+            "主要消费", "主要支出", "消费构成", "支出构成", "开销构成", "主要用途",
+        ].contains(where: question.contains)
+        return direct || whereSpent || purpose
     }
 
     private static func isBudgetQuery(_ question: String) -> Bool {
