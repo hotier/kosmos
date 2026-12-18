@@ -1,6 +1,6 @@
 # MoneyNote 开发文档
 
-原生 SwiftUI 记账 App（iOS 26+ / Liquid Glass）。数据本地优先，支持多账本、手动记账、截图 AI 识别记账、AI 对话助手、预算超支预警、多维度统计与 CSV 导出。**AI 能力支持端侧离线运行**（llama.cpp/mtmd + 可下载视觉/文本模型 + 系统模型 + 规则引擎，全离线可用），也可配置任意 OpenAI 兼容的云端模型同时服务截图识别与对话。功能对齐 BeeCount，UI 采用 iOS 26 液态玻璃设计语言。
+原生 SwiftUI 记账 App（iOS 26+ / Liquid Glass）。数据本地优先，支持多账本、手动记账、截图 AI 识别记账、AI 对话助手、预算超支预警、多维度统计与 CSV 导出。**AI 能力支持端侧离线运行**（llama.cpp/mtmd + 可下载视觉/文本模型 + 规则引擎，全离线可用），也可配置任意 OpenAI 兼容的云端模型同时服务截图识别与对话。功能对齐 BeeCount，UI 采用 iOS 26 液态玻璃设计语言。
 
 ---
 
@@ -10,9 +10,13 @@
 MoneyNote/
 ├── Package.swift                      # SwiftPM 清单（iOS 26 部署目标）
 ├── xtool.yml                          # xtool 配置（bundleID）
+├── .github/workflows/ios-ci.yml       # GitHub Actions：macOS 云端 CI（自测 + 编译打包 IPA）
 ├── scripts/
-│   └── build_wsl.sh                   # WSL 构建 + 打包 ipa 脚本
-├── xtool/
+│   ├── build_ios.sh                   # 通用构建 + 打包脚本（macOS / WSL）
+│   ├── build_wsl.sh                   # WSL 入口（注入 swiftly PATH / 自动检测本机代理）
+│   ├── run_tests.sh                   # 运行全部纯 Foundation 自测脚本
+│   └── test_*.sh                      # 各模块自测脚本
+├── xtool/                             # 构建产物目录（已 gitignore）
 │   ├── MoneyNote.app                  # 构建产物（.app）
 │   └── MoneyNote.ipa                  # 打包后的 ipa
 └── Sources/MoneyNote/
@@ -30,7 +34,7 @@ MoneyNote/
     │   └── ReceiptStore.swift         # 票据图片本地存取
     ├── Theme/
     │   ├── Theme.swift                # 设计系统（语义色/卡片/金额格式化）
-    │   └── Theme+GlassComponents.swift# 液态玻璃组件：GlassCard/GlassMenuButton/GlassCircleButton/GlassSegmented
+    │   └── Theme+GlassComponents.swift# 液态玻璃组件：GlassCard/GlassMenuButton/GlassCircleButton
     ├── AI/
     │   ├── AIExtractor.swift          # 统一入口：本地引擎 / 云端多模态 / 自动路由
     │   ├── ImageBillNormalizer.swift  # 单图单笔归一：多笔合并最终金额、冲突/缺失兜底
@@ -42,14 +46,12 @@ MoneyNote/
     │       ├── LocalAIEngine.swift    # 引擎协议 + 统一路由 + 降级链（识图链 / 问答链）
     │       ├── CloudChatEngine.swift  # 云端 OpenAI 兼容流式对话引擎（SSE）
     │       ├── MiniCPMVEngine.swift    # 离线小模型（经 llama.cpp/mtmd，多模态 + 流式问答）
-    │       ├── FoundationModelsEngine.swift # iOS26 系统模型（FoundationModels，仅文字）
     │       ├── RuleNLEngine.swift      # 规则引擎：Vision OCR + 正则/中文数字/日期 + 截图提取
     │       ├── LlamaBridge.swift       # 纯 C 桥接 llama/mtmd（import llama）
     │       ├── ModelCatalog.swift      # 离线模型清单（视觉/文本 GGUF，<2GB，魔搭镜像，全部锁定 revision + SHA-256）
     │       ├── ModelOutputStream.swift # 思考/正文通道解码、质量闸门与复读检测
     │       ├── ModelDownloadManager.swift # 下载/断点续传/校验/暂停/删除
-    │       ├── DiagnosticLog.swift     # 全局诊断日志（设置→关于→诊断日志）
-    │       └── RuleEngineRegression.swift # 规则引擎回归用例
+    │       └── DiagnosticLog.swift     # 全局诊断日志（设置→关于→诊断日志）
     ├── Entries/                         # 统一入账管线：CaptureExtraction → DraftComposer → EntryValidator → AutoPostPolicy → EntryCommitter
     ├── Assistant/                       # Assistant V2：意图理解、受控查账执行、事实综合分析、对话问答
     ├── Core/                            # 跨进程文件锁、账本存档、云端凭证（Keychain）等基础设施
@@ -60,13 +62,13 @@ MoneyNote/
     │   ├── mn_shim.cpp                 # llama.cpp + mtmd 的多模态推理封装
     │   └── include/                    # mn_shim.h + llama/ggml/mtmd 头 + module.modulemap
     └── Views/
-        ├── Components.swift           # 共享组件：TransactionRow / CategoryChip / MonthPickerMenu / EmptyStateView
+        ├── Components.swift           # 共享组件：TransactionRow / CategoryChip / EmptyStateView
         ├── HomeView.swift             # 主页：大额卡+预算环+隐私眼、按天明细、悬浮记一笔胶囊（图1风格）
         ├── SidebarView.swift          # 左滑抽屉：头像/月历卡/更多功能九宫格/快捷记账（图2风格）
         ├── CalendarCard.swift         # 月历卡：本月热力图 + 累计天数/累计笔数/连续天数
-        ├── AddView.swift              # 记一笔 / 编辑（支出/收入/转账 + 账户 + 标签）
+        ├── AddView.swift              # 记一笔（支出/收入/转账 + 账户 + 标签）
         ├── ScanView.swift             # 截图记账（单图单笔、核对修正、票据落盘）
-        ├── AssistantSheetView.swift   # AI 助手：查账/记账对话、图片识别、流式回答、核对与撤销卡片
+        ├── AssistantSheetView.swift   # AI 助手：查账/记账对话、流式回答、核对与撤销卡片
         ├── AssistantChatModel.swift   # AI 助手会话模型（消息、上下文、确认、待处理图片）
         ├── StatsView.swift            # 统计（趋势折线 + 环形图 + 分类/账户/标签多维度）
         ├── BudgetView.swift           # 预算（总预算进度环 + 分类预算可编辑 + 超支高亮）
@@ -110,10 +112,10 @@ MoneyNote/
 - 清单见 `ModelCatalog.swift`：6 个视觉 GGUF + 1 个纯文本 GGUF（Qwen3-1.7B），下载体积 <2GB，全部走 ModelScope 魔搭镜像（国内可达）。
 - 每个文件都锁定到具体 revision 并带 SHA-256 校验值；下载完成后 `ModelDownloadManager` 做大小与哈希双重校验，支持断点续传、暂停/续传/删除。
 - 用户「设置 → 离线模型」手动下载到 `Application Support/Models/<id>/`。
-- 未下载/未启用时本地模式自动降级到系统模型或规则引擎；对话的模型理解/综合分析则需要先下载离线模型或配置云端 API Key。
+- 未下载/未启用时本地模式自动降级到规则引擎；对话的模型理解/综合分析则需要先下载离线模型或配置云端 API Key。
 
 ### 截图识别策略
-- 「本地引擎 = 自动」时优先 **Vision OCR + 规则提取**（`RuleNLEngine.extractBillFromScreenshot`）：读数字准、快、跨 App。
+- 「本地引擎 = 自动」时优先 **Vision OCR + 规则提取**（`RuleNLEngine`）：读数字准、快、跨 App。
 - OCR 无结果再降级到视觉小模型（`MiniCPMVEngine`，经 `LlamaBridge` → `mn_gen_image_ex`）；显式选择离线模型时不静默降级到规则引擎。
 - 云端模式（或自动模式配了 Key 且云端优先时）用 OpenAI 兼容多模态接口识别；云端失败或未解析出账单时，自动模式会回退到本地引擎。
 
@@ -125,82 +127,128 @@ MoneyNote/
 - API Key 只保存在本机钥匙串（`CloudCredentialStore`），不写入 `moneynote.json`；旧版明文配置会在读取时自动迁移进钥匙串。
 
 ### 构建时框架嵌入（重要）
-`scripts/build_wsl.sh` 在 `xtool dev build` 之后、打包 ipa 之前：
+`scripts/build_ios.sh` 在 `xtool dev build` 之后、打包 ipa 之前：
 1. 把 `.build/.../llama.framework` 拷入 `xtool/MoneyNote.app/Frameworks/`（否则真机 dyld 找不到 `@rpath/llama.framework/llama`）。
-2. 用 `plutil` 向 `Info.plist` 注入 `NSCameraUsageDescription` / `NSPhotoLibraryUsageDescription`（相机/相册权限）。
+2. 用 `plutil` 向 `Info.plist` 注入 `NSCameraUsageDescription` / `NSPhotoLibraryUsageDescription` / `NSLocationWhenInUseUsageDescription`（相机/相册/定位权限）。
 
 ---
 
 ## 二、构建环境
 
-本项目使用 [xtool](https://github.com/xtool-org/xtool)（Linux 上的 Xcode 替代品）在 **WSL2** 中交叉编译 iOS App，无需 macOS。
+项目使用 [xtool](https://github.com/xtool-org/xtool) 将 SwiftPM 工程编译为 iOS App，支持两种开发环境：
 
-### 环境要求
+| 环境 | 适用场景 | 依赖 |
+|------|----------|------|
+| **macOS（推荐）** | 本地开发、`xtool dev run` 真机调试 | Xcode 26+（含 iOS 26 SDK）、Swift、xtool |
+| **WSL2 / Ubuntu 26.04** | 无 Mac 设备时的本地构建 | Swift 6.4.3（swiftly）、xtool 1.24+、Darwin SDK（首次自动下载） |
+
+**云端 CI** 使用 GitHub Actions 托管的 `macos-latest` + Xcode，无需自备 Mac 即可完成自测和编译打包，见下一节。
+
+### 2.1 新设备快速开始（macOS）
+
+```bash
+# 1. 克隆仓库（默认开发分支为 main）
+git clone https://github.com/hotier/kosmos.git
+cd kosmos
+
+# 2. 安装 Xcode（App Store 或 developer.apple.com 下载），首次启动并同意协议
+#    确认 iOS SDK 与 Swift 可用
+xcrun --sdk iphoneos --show-sdk-path
+swift --version
+
+# 3. 安装 xtool
+brew install xtool-org/tap/xtool
+xtool --version
+
+# 4. 运行纯 Foundation 自测（不需要 xtool）
+bash scripts/run_tests.sh
+
+# 5. 编译并打包（生成 xtool/MoneyNote.app 与 xtool/MoneyNote.ipa）
+bash scripts/build_ios.sh
+```
+
+说明：
+- `xtool dev build` 不需要登录 Apple 账号；只有 `xtool dev run` / `build --sign` 签名安装才需要 `xtool auth login`。
+- 需要 Release 配置时：`MONEYNOTE_CONFIGURATION=release bash scripts/build_ios.sh`。
+- SwiftPM 首次构建会自动下载 `Package.swift` 中声明的官方 `llama.xcframework`（含 checksum 校验）。
+
+### 2.2 WSL2 / Linux（可选）
+
+环境要求：
 
 | 组件 | 版本 | 说明 |
 |------|------|------|
 | WSL2 发行版 | Ubuntu 26.04 | 发行版名 `Ubuntu-26.04` |
-| xtool | 1.24.0 | 路径 `/usr/local/bin/xtool` |
+| xtool | 1.24.0+ | 路径 `/usr/local/bin/xtool` |
 | Swift | 6.4.3 | 由 swiftly 管理，路径 `~/.local/share/swiftly/bin` |
 | Darwin SDK | 自动缓存 | 首次构建由 xtool 下载，缓存在 `~/.swiftpm/swift-sdks/` |
-| 代理 | `127.0.0.1:7890` | 仅首次下载 SDK 需要，缓存后可去掉 |
+| 代理 | 按需 | 首次下载 SDK / 模型依赖时需要；脚本会自动检测本机 `127.0.0.1:7890` |
 
-### 前置检查
-
-在 WSL 内执行：
+在 WSL 内直接运行：
 
 ```bash
-xtool --version         # 应输出 xtool 1.24.0
-swift --version         # 应输出 Swift 6.4.3
-ls ~/.swiftpm/swift-sdks/darwin.artifactbundle   # Darwin SDK 是否已缓存
+bash scripts/build_wsl.sh
+```
+
+`build_wsl.sh` 会自动把 swiftly 加入 `PATH`、在未配置代理时探测本机 7890 代理，然后调用 `scripts/build_ios.sh`；也支持原样传入 `MONEYNOTE_CONFIGURATION` / `MONEYNOTE_LLAMA_FRAMEWORK` 环境变量。在 Windows 侧调用示例：
+
+```powershell
+# 路径按 Windows 仓库位置对应的 /mnt 路径替换；或在 WSL 内直接运行上面的命令
+wsl.exe -d Ubuntu-26.04 -- bash /mnt/<盘符>/<仓库路径>/MoneyNote/scripts/build_wsl.sh
 ```
 
 ---
 
-## 三、构建与打包
+## 三、构建、测试与打包
 
-### 方式一：一键脚本（推荐）
-
-在 **Windows 侧** PowerShell / Git Bash 调用：
-
-```powershell
-wsl.exe -d Ubuntu-26.04 -- env -i HOME=/home/moros `
-  PATH=/home/moros/.local/share/swiftly/bin:/usr/local/bin:/usr/bin:/bin `
-  http_proxy=http://127.0.0.1:7890 https_proxy=http://127.0.0.1:7890 `
-  bash /mnt/d/my-project/MoneyNote/scripts/build_wsl.sh
-```
-
-脚本会依次：编译 → 生成 `xtool/MoneyNote.app` → 打包 `xtool/MoneyNote.ipa`。
-
-### 方式二：手动分步
+### 3.1 一键构建脚本（macOS / WSL 通用）
 
 ```bash
-# 进入 WSL
-wsl -d Ubuntu-26.04
-
-# 配置环境
-export PATH="$HOME/.local/share/swiftly/bin:$PATH"
-export http_proxy=http://127.0.0.1:7890 https_proxy=http://127.0.0.1:7890
-cd /mnt/d/my-project/MoneyNote
-
-# 编译（生成 xtool/MoneyNote.app）
-xtool dev build
-
-# 打包 ipa（ipa = Payload/MoneyNote.app 的 zip）
-cd xtool
-rm -rf Payload MoneyNote.ipa
-mkdir -p Payload && cp -r MoneyNote.app Payload/
-zip -qry MoneyNote.ipa Payload
-rm -rf Payload
+bash scripts/build_ios.sh
+# 或 WSL 入口（多一层环境初始化）
+bash scripts/build_wsl.sh
 ```
 
+脚本会依次：
+1. 执行 `xtool dev build` 生成 `xtool/MoneyNote.app`；
+2. 找到 SwiftPM 产出的 `llama.framework` 并嵌入 `xtool/MoneyNote.app/Frameworks/`；
+3. 用 `plutil` 注入相机 / 相册 / 定位权限描述到 `Info.plist`；
+4. 打包 `Payload/MoneyNote.app` 为 `xtool/MoneyNote.ipa`。
+
 产物：
-- `xtool/MoneyNote.app` —— 可直接用于模拟器 / 侧载
-- `xtool/MoneyNote.ipa` —— 安装包
+- `xtool/MoneyNote.app` —— 未签名 `.app`，可用于模拟器 / 后续自行签名
+- `xtool/MoneyNote.ipa` —— 未签名 `.ipa`，用于分发或重签名（仓库不保存签名证书）
 
-### 只做编译类型检查
+只做编译类型检查：执行到 `xtool dev build` 输出 `Build complete!` 即可。
 
-`xtool dev build` 本身即完整的 SwiftPM 编译（针对 iOS Darwin SDK），任何类型错误都会在此之前报出。若只想验证代码能否编译，执行到 `xtool dev build` 输出 `Build complete!` 即可。
+### 3.2 本地自测
+
+```bash
+bash scripts/run_tests.sh
+```
+
+该脚本依次运行 `scripts/test_*.sh` 中全部纯 Foundation 测试（Assistant V2、兼容性、记账管线、账本统计、模型下载队列、云端流式等）。
+`scripts/test_entry_runtime.sh` 需要显式传入包含 `Stubs.swift` 和 `Tests.swift` 的测试目录，因此不在批量脚本中运行，单独执行：
+
+```bash
+bash scripts/test_entry_runtime.sh <测试目录>
+```
+
+### 3.3 GitHub Actions 云端 CI 与编译打包
+
+工作流文件：[`.github/workflows/ios-ci.yml`](.github/workflows/ios-ci.yml)
+
+- **触发**：推送到 `main`、针对 `main` 的 Pull Request、或手动 `workflow_dispatch`。
+- **Job 1 `harness-tests`**（`macos-latest`）：选择最新稳定 Xcode，执行 `bash scripts/run_tests.sh` 校验全部自测。
+- **Job 2 `build-ipa`**（依赖 Job 1 通过，`macos-latest`）：`brew install xtool-org/tap/xtool`，执行 `bash scripts/build_ios.sh`，校验 IPA、`llama.framework` 与三项 `Info.plist` 权限后上传产物。
+- **产物下载**：在 Actions 运行详情页下载 Artifacts，或使用 CLI：
+  ```bash
+  gh run download --repo hotier/kosmos --name MoneyNote-ipa-<commit-sha>
+  ```
+  产物保留 14 天：`MoneyNote-ipa-<sha>`（`.ipa`）与 `MoneyNote-app-<sha>`（`.app`）。
+- **签名说明**：CI 中不保存 Apple 开发者证书，产出为未签名包；真机安装需自行重签名或通过 `xtool auth login && xtool dev run` 部署。
+
+> 开发约定：后续开发直接在主分支 `main` 进行；构建产物（`.build/`、`xtool/`）、模型权重（`*.gguf`、`Models/`）和临时文件不入库。
 
 ---
 
@@ -233,7 +281,7 @@ Debug 构建还提供默认关闭的只读 Loopback 调试桥，可在 Windows �
 
 ### AI 识别与对话
 - 四模式：`本地` / `云端`（OpenAI 兼容多模态）/ `自动`（有 Key 云端优先，否则本地）/ `关闭`；同一模式同时约束截图识别与 AI 对话。
-- 本地引擎选择：`自动(推荐)` / `离线模型` / `系统模型` / `规则引擎`。`自动` 识图先跑「Vision OCR + 规则提取」，无结果再降级到 **离线小模型 → 系统模型 → 规则**；显式选择某一引擎时只使用该引擎。
+- 本地引擎选择：`自动(推荐)` / `离线模型` / `系统模型` / `规则引擎`。`自动` 识图先跑「Vision OCR + 规则提取」，无结果再降级到 **离线小模型 → 规则**；`系统模型` 选项当前由规则引擎兜底；显式选择离线模型时只使用该模型。
 - 离线小模型（视觉模型识图 + 流式问答，纯文本模型仅问答）经官方 `llama.xcframework`（llama.cpp + mtmd）端侧推理；**模型权重不进安装包**，由用户在「设置 → 离线模型」按需下载到沙盒。
 - 默认云端模型为智谱 `glm-4v-flash`，可换任意 OpenAI 兼容服务（Base URL / API Key / 模型名均在「设置 → AI 记账」）。API Key 存钥匙串，不写账本文件。
 - 识别明细（OCR 全文 / 模型原始输出 / 笔数 / 耗时 / 模型名）可在 **设置 → 关于 → 诊断日志** 查看与复制。
@@ -270,7 +318,9 @@ GlassEffectContainer(spacing: 20) { /* ... */ }
 
 | 现象 | 原因 | 处理 |
 |------|------|------|
-| `Failed to obtain Swift version` | xtool 找不到 swift | 确保 `~/.local/share/swiftly/bin` 在 PATH 中 |
-| 首次构建卡住 | 正在下载 Darwin SDK | 配置代理 `http_proxy/https_proxy` 后重试 |
-| `wsl: Failed to translate '\WINDOWS'` | Windows PATH 泄漏进 WSL | 用 `env -i` 清空环境再进 WSL（见一键脚本） |
-| 引号语法错误 | 内联命令里含特殊字符 | 使用 `scripts/build_wsl.sh` 脚本文件而非内联 |
+| `Failed to obtain Swift version` | Linux/WSL 下 xtool 找不到 swift | 确保 `~/.local/share/swiftly/bin` 在 PATH 中（`build_wsl.sh` 已处理） |
+| 首次构建卡住 | WSL 下正在下载 Darwin SDK | 配置代理 `http_proxy/https_proxy` 后重试；macOS 直接使用 Xcode SDK |
+| `wsl: Failed to translate '\WINDOWS'` | Windows PATH 泄漏进 WSL | 用 `env -i` 清空环境再进 WSL，或直接调用 `scripts/build_wsl.sh` |
+| macOS 报找不到 iOS SDK | 未安装或未选择 Xcode | 安装 Xcode 26+ 并确认 `xcrun --sdk iphoneos --show-sdk-path` 有输出 |
+| CI 找不到 xtool | 未安装 Homebrew 包 | 工作流已执行 `brew install xtool-org/tap/xtool`；本地同样安装 |
+| 引号语法错误 | 内联命令里含特殊字符 | 使用 `scripts/build_wsl.sh` / `scripts/build_ios.sh` 脚本文件而非内联 |

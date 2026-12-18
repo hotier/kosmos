@@ -1,0 +1,100 @@
+name: iOS CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  harness-tests:
+    name: Harness Tests
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select latest stable Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Show toolchain info
+        run: |
+          swift --version
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+
+      - name: Run harness tests
+        run: bash scripts/run_tests.sh
+
+  build-ipa:
+    name: Build & Package IPA
+    needs: harness-tests
+    runs-on: macos-latest
+    timeout-minutes: 40
+    env:
+      MONEYNOTE_CONFIGURATION: debug
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select latest stable Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Show toolchain info
+        run: |
+          swift --version
+          xcodebuild -version
+          IOS_SDK_VERSION="$(xcrun --sdk iphoneos --show-sdk-version)"
+          echo "iphoneos SDK: $IOS_SDK_VERSION"
+          SDK_MAJOR="${IOS_SDK_VERSION%%.*}"
+          if [ "$SDK_MAJOR" -lt 26 ]; then
+            echo "error: 需要 iOS 26+ SDK（Package.swift 部署目标为 iOS 26.0）" >&2
+            exit 1
+          fi
+
+      - name: Install xtool
+        run: |
+          brew install xtool-org/tap/xtool
+          xtool --version
+
+      - name: Build and package
+        run: bash scripts/build_ios.sh
+
+      - name: Verify artifacts
+        run: |
+          test -d xtool/MoneyNote.app
+          test -f xtool/MoneyNote.ipa
+          test -f xtool/MoneyNote.app/Frameworks/llama.framework/llama
+          /usr/libexec/PlistBuddy -c 'Print :NSCameraUsageDescription' xtool/MoneyNote.app/Info.plist
+          /usr/libexec/PlistBuddy -c 'Print :NSPhotoLibraryUsageDescription' xtool/MoneyNote.app/Info.plist
+          /usr/libexec/PlistBuddy -c 'Print :NSLocationWhenInUseUsageDescription' xtool/MoneyNote.app/Info.plist
+          ls -lh xtool/MoneyNote.app/MoneyNote xtool/MoneyNote.ipa
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: MoneyNote-ipa-${{ github.sha }}
+          path: xtool/MoneyNote.ipa
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload app bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: MoneyNote-app-${{ github.sha }}
+          path: xtool/MoneyNote.app
+          if-no-files-found: error
+          retention-days: 14

@@ -17,3 +17,10 @@ DerivedData/
 *.a
 # 调试临时文件
 scripts/_*
+
+# xtool / CI / 本地临时文件
+.bsp/
+*.ipa
+*.xcarchive
+*.xcresult
+*.log
