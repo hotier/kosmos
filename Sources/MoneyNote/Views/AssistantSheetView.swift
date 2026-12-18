@@ -1600,10 +1600,17 @@ struct AssistantSheetView: View {
             store: store,
             resumeTaskId: resumeTaskId,
             context: chat.lastQueryContext,
-            history: history
+            history: history,
+            state: chat.lastAgentState
         )
         // 通用回答、失败或取消不会清空上一轮账本查询上下文：
         // 用户插问一句无关问题后再说“那餐饮呢”，仍能继承最近一次真实查询条件。
+        if let nextState = pipeline.agentState {
+            chat.lastAgentState = nextState
+            if let nextContext = nextState.lastQueryContext {
+                chat.lastQueryContext = nextContext
+            }
+        }
         if let nextContext = pipeline.queryContext {
             chat.lastQueryContext = nextContext
         }

@@ -77,6 +77,8 @@ final class AssistantChatModel {
     var resumableTaskId: String? = nil
     /// 上一轮成功查询的结构化条件，供“那收入呢”等最小追问继承。
     var lastQueryContext: AssistantQueryContext? = nil
+    /// 代码维护的会话状态：最近查询条件 + 已执行工具，供工具代理下一轮规划与追问继承。
+    var lastAgentState: AssistantAgentState? = nil
 
     /// With continuation：管线的 confirm 回调 await 这里，等用户点「确认 / 取消」
     @ObservationIgnored private var confirmationContinuation: CheckedContinuation<Bool, Never>?
@@ -182,6 +184,7 @@ final class AssistantChatModel {
         currentTask = nil
         resumableTaskId = nil
         lastQueryContext = nil
+        lastAgentState = nil
         cancelRequested = false
         return true
     }

@@ -213,7 +213,7 @@ enum AssistantPromptBuilder {
         """
     }
 
-    private static func makeDateCatalog(now: Date) -> String {
+    static func makeDateCatalog(now: Date) -> String {
         let ranges = [
             ("today", "今天"),
             ("yesterday", "昨天"),

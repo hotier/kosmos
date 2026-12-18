@@ -280,7 +280,8 @@ enum AssistantIntentParser {
     }
 
     /// 小模型常见 Python dict 写法：单引号、None/True/False 和尾随逗号。
-    private static func normalizeLooseJSON(_ source: String) -> String {
+    /// 供工具调用解析器复用的宽松 JSON 归一化（单引号、None/True/False、尾随逗号）。
+    static func normalizeLooseJSON(_ source: String) -> String {
         let characters = Array(source)
         var output = ""
         var inSingle = false

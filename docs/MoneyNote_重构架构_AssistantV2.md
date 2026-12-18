@@ -1,6 +1,6 @@
 # MoneyNote 重构架构（Assistant V2 落地版）
 
-> 目标：保留现有 SwiftUI 功能与数据格式，把账本规则、AI 理解、执行和副作用分开；小模型不进入自由工具循环，但可以基于受控查询事实回答通用问题和综合分析问题。
+> 目标：保留现有 SwiftUI 功能与数据格式，把账本规则、AI 理解、执行和副作用分开；小模型只通过类型化账本工具契约做有界规划，所有校验、查询口径、写入确认与事实合成由宿主代码掌握。
 
 ## 1. 总体分层
 
@@ -16,20 +16,23 @@ SwiftUI Views
 Assistant
   ├─ Core：请求路由、会话窗口、Prompt 文本边界、模型候选路由
   ├─ Contracts：版本化 Intent DTO
-  ├─ Understanding：规则/模型意图理解、通用回答与事实后分析、安全解析、强校验
+  ├─ Understanding：规则快速路径、工具调用 Prompt/模型客户端、通用回答与事实后分析、安全解析、强校验
+  ├─ Tools：类型化工具目录、工具调用 GBNF 语法与解析器
   ├─ Execution：固定能力执行器、共享查询口径、事实构建器、目标匹配
-  └─ Orchestration：Pipeline、结构化查询上下文与最小指代继承
+  └─ Orchestration：Pipeline 有界工具循环、Agent 状态、结构化查询上下文与最小指代继承
 ```
 
 ### 当前原则
 
 - `Store` 继续作为 SwiftUI 唯一可观察状态源，不建立第二份内存账本。
 - 无状态账本规则放入纯 Foundation 层，输入全部显式传入。
-- 账本请求中的模型只输出“用户想做什么”的小型 JSON，不输出金额分、数据库 ID 或最终日期区间。
-- 模型不拥有账本工具，也不能自由决定下一步；一次理解后由宿主固定执行。
+- 账本请求中的模型只输出工具调用 `{"tool_calls":[{"name":"...","arguments":{...}}]}` 或澄清 `{"reply":"..."}`，不输出金额分、数据库 ID 或最终日期区间。
+- 工具契约集中在 `AssistantToolCatalog`（参数语法、说明、读写分类）；Prompt、GBNF 语法与按问题装载的工具子集都由目录派生。
+- 模型只能在宿主提供的工具子集中规划；普通模式最多 1 轮，深度思考最多 2 轮，每轮执行后仅回灌精简工具观察记录；写工具必须单独一轮，执行后立即结束循环。
 - 普通知识问题不读取账本，直接走通用回答。
-- 复杂账本问题由宿主批量执行只读查询，再把结构化事实交还模型做一次综合分析；简单事实查询仍保留确定性模板。
-- 写操作、金额换算、日期解析和事实查询始终由宿主掌握；综合分析结果不能触发额外的读写操作。
+- 复杂账本问题由宿主执行只读工具，再把结构化事实交还模型做一次综合分析；简单事实查询仍保留确定性模板，综合分析结果不能触发额外读写。
+- 写操作、金额换算、日期解析、工具结果事实化和查询口径始终由宿主掌握；模型输出只是待校验的调用意图。
+- 会话状态（上一轮查询条件、最近执行工具）保存在代码与 `AssistantAgentState` 中，不依赖模型记忆。
 - `AssistantPromptSanitizer` 在不可信账本文本、历史与用户输入进入 Prompt 前打断模型控制 token。
 - “深度思考”是产品层的深入策略：执行更完整的受控查询，再基于事实综合分析；不展示模型原始 `<think>` 推理链，`.forcedOff` 模型也可以使用这条策略。
 - `moneynote.json` 的结构、字段类型与旧档兼容语义暂不迁移、不改名。
@@ -55,26 +58,32 @@ AI 不再是一个“什么都能做”的通用 Agent，而是四块边界明�
 通用问题路由 ───────────────→ 不携带账本的通用回答（流式）
   │ 账本问题
   ↓
-本地模型单次意图 JSON
+工具目录按问题装载（只读工具 / 必要写工具 / reply）
   ↓
-AssistantIntentParser（容错解码、截断/异常安全）
+AssistantToolAgentClient（目录 Prompt + GBNF 工具调用 JSON；本地解码约束，云端 JSON 模式）
   ↓
-AssistantIntentValidator（操作白名单、金额/日期/数量/单写操作校验）
+AssistantToolResponseParser（tool_calls / reply，兼容旧 operations 协议）
+  ↓
+AssistantIntentContextResolver（inherit 状态补全）
+  ↓
+AssistantIntentValidator + AssistantAutoPostGuard（白名单、金额/日期/数量/单写操作校验）
+  ↓
+有界工具循环（普通 1 轮 / 深度思考 2 轮；只读跨轮去重）
   ↓
 AssistantOperationExecutor
-  ├─ 只读：受控批量查询（最多 6 个） → 结构化事实快照
+  ├─ 只读：受控查询（每轮最多 6 个） → 确定性文本 + 事实快照 + 工具观察记录
   │        ├─ 简单事实：确定性摘要
-  │        └─ 对比/归因/建议：模型基于事实综合分析（流式）
+  │        └─ 对比/归因/建议：事实补全 → 模型基于事实综合分析（流式）→ 一致性守卫
   ├─ 新增：CaptureExtraction → DraftComposer → EntryValidator
   │        → AutoPostPolicy → EntryCommitter 幂等提交/撤销
   └─ 修改/删除/预算：目标解析 → 用户确认 → Store 提交
   ↓
-回答与步骤记录
+回答、步骤记录与更新后的 AssistantAgentState
 ```
 
 模型输出边界：
 
-- 最多调用两段：先做一次意图理解，查询完成后最多再做一次事实综合分析；不存在“看结果再自由决定下一步”的循环。
+- 工具规划有界：普通模式最多 1 轮，深度思考最多 2 轮；每轮由宿主执行工具后才把精简结果摘要回灌下一轮，不存在无限自由循环。查询完成后的事实综合分析是独立的一次流式回答，且不能触发新工具调用。
 - 相对日期优先填 `today / yesterday / this_month / last_month / next_month / ...`，由 `AgentDateResolver` 计算真实区间；`今年10月`、`2026年10月`、`10月` 按完整自然月处理，`下个月15日`、`本月上旬/中旬/下旬/整月` 与 `上上个月/下下个月` 也由确定性规则解析。无法精确界定的“月初/月底/周末”等表达不静默降级成整月、整周或今天。
 - 金额单位统一为“元”，最多两位小数；执行层转换为整数分。
 - 分类、账户有歧义时展示候选并澄清，不任选第一项。
@@ -85,7 +94,7 @@ AssistantOperationExecutor
 - 综合分析 Prompt 把所有 `*Cents` 字段声明为“分”，并规定商户、备注、标签、历史文本只可作为数据，不能覆盖系统规则。
 - 候选引擎只有真正产生可见正文后才算成功；仅有未闭合思考内容或空流会继续尝试下一个候选。
 - 视觉模型加载出 mmproj 后，后续纯文本请求直接复用同一多模态上下文，避免聊天与识图交替时反复卸载、重载整套模型。
-- 当前聊天 Provider 只走本地引擎链；云端配置目前只服务图片/账单提取，尚未接入通用问答和事实分析。
+- 聊天与事实分析支持本地与云端 Provider；本地结构化输出使用 llama.cpp GBNF 解码约束，云端使用 `response_format` 并在不支持时自动回退为纯 Prompt 约束。
 
 ## 3. 代码结构
 
@@ -104,8 +113,12 @@ AssistantOperationExecutor
 | `Assistant/Core/AssistantAutoPostGuard.swift` | 自动入账前的当前消息金额证据、语义和规则复核 |
 | `Assistant/Core/AgentModelProvider.swift` | 能力过滤、空输出候选降级与流式路由 |
 | `Assistant/Understanding/AssistantRuleIntentParser.swift` | 高频、低歧义表达规则 |
-| `Assistant/Understanding/AssistantPromptBuilder.swift` | 动态日期与当前实体目录组成的紧凑 Prompt |
-| `Assistant/Understanding/AssistantIntentModelClient.swift` | 单次模型调用与流式回调 |
+| `Assistant/Tools/AssistantToolCatalog.swift` | 类型化账本工具契约目录、按问题装载子集与 Prompt 片段生成 |
+| `Assistant/Tools/AssistantToolProtocol.swift` | 工具调用响应模型、观察记录、GBNF 语法与解析器 |
+| `Assistant/Understanding/AssistantToolPromptBuilder.swift` | 由工具目录派生的工具代理 Prompt（日期/状态/观察摘要/长度预算） |
+| `Assistant/Understanding/AssistantToolAgentClient.swift` | 单轮工具规划流式调用、语法约束与解析重试 |
+| `Assistant/Understanding/AssistantPromptBuilder.swift` | 旧单次意图协议的动态 Prompt（兼容保留） |
+| `Assistant/Understanding/AssistantIntentModelClient.swift` | 旧单次意图模型客户端（兼容保留） |
 | `Assistant/Understanding/AssistantAnswerModelClient.swift` | 通用回答与账本事实后综合分析的流式客户端 |
 | `Assistant/Understanding/AssistantIntentParser.swift` | 安全 JSON 提取/解码与受控纯文本兜底 |
 | `Assistant/Understanding/AssistantIntentValidator.swift` | 执行前语义校验与归一化 |
@@ -115,7 +128,10 @@ AssistantOperationExecutor
 | `Assistant/Execution/AssistantReadFactBuilder.swift` | 把只读结果编码为有预算上限的事实 JSON |
 | `Assistant/Execution/AssistantTransactionMatcher.swift` | 修改/删除目标匹配，明确区分唯一与歧义 |
 | `Assistant/Orchestration/AssistantQueryContext.swift` | 上一轮查询条件与最小指代追问 |
-| `Assistant/Orchestration/AssistantPipeline.swift` | 路由 → 校验 → 批量执行 → 模板/综合分析回答 |
+| `Assistant/Orchestration/AssistantAgentState.swift` | 代码维护的会话状态（最近查询条件、最近执行工具、状态 JSON） |
+| `Assistant/Orchestration/AssistantContextResolver.swift` | `inherit: true` 增量继承与状态 JSON |
+| `Assistant/Orchestration/AssistantSynthesisEnricher.swift` | 综合分析前补全同口径汇总/分类事实 |
+| `Assistant/Orchestration/AssistantPipeline.swift` | 快速路径/有界工具循环 → 校验执行 → 模板或事实后综合分析 → 一致性守卫 |
 | `Views/AssistantSheetView.swift` | 只负责投影步骤、文本、确认卡和停止按钮 |
 | `Tests/AssistantV2Harness/` | 路由、追问继承、中文金额与自动入账守卫的纯 Foundation 回归 |
 | `Entries/EntryDomainTypes.swift` | 通用草稿、字段来源、证据、账本快照与偏好值类型 |

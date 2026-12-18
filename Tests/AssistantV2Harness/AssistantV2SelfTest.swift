@@ -27,6 +27,7 @@ enum AssistantV2SelfTest {
         checkFollowUps(&result, now: now)
         checkContextInheritanceAndGrammar(&result, now: now)
         checkSynthesisEnrichmentAndGuard(&result, now: now)
+        checkToolCatalogAndAgentProtocol(&result, now: now)
         checkAutoPostGuard(&result, now: now)
         return result
     }
@@ -1922,6 +1923,336 @@ enum AssistantV2SelfTest {
                    factsJSON: summaryOnlyFacts
                ) == nil,
                "事实未提供占比时不误拦模型给出的近似增长率")
+    }
+
+    private static func checkToolCatalogAndAgentProtocol(_ result: inout Result, now: Date) {
+        func parseCalls(_ raw: String) -> [AssistantOperationDTO]? {
+            switch AssistantToolResponseParser.parse(raw) {
+            case .success(.calls(let operations)): return operations
+            default: return nil
+            }
+        }
+        func parseReply(_ raw: String) -> String? {
+            switch AssistantToolResponseParser.parse(raw) {
+            case .success(.reply(let text)): return text
+            default: return nil
+            }
+        }
+        func undefinedGrammarRules(_ grammar: String) -> [String] {
+            let ruleLines = grammar.split(separator: "\n")
+                .map(String.init)
+                .filter { $0.contains("::=") }
+            var defined = Set<String>()
+            for line in ruleLines {
+                let name = line.components(separatedBy: "::=").first?
+                    .trimmingCharacters(in: .whitespaces) ?? ""
+                if !name.isEmpty { defined.insert(name) }
+            }
+            var undefined: [String] = []
+            for line in ruleLines {
+                var body = line.components(separatedBy: "::=").dropFirst().joined(separator: "::=")
+                body = body.replacingOccurrences(
+                    of: #"\[(?:\\.|[^\]\\])*\]"#,
+                    with: " ",
+                    options: .regularExpression
+                )
+                body = body.replacingOccurrences(
+                    of: #"\"(?:\\.|[^\"\\])*\""#,
+                    with: " ",
+                    options: .regularExpression
+                )
+                let tokens = body
+                    .components(separatedBy: CharacterSet(
+                        charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"
+                    ).inverted)
+                    .filter { !$0.isEmpty && $0.first?.isLetter == true }
+                for token in tokens where !defined.contains(token) && !undefined.contains(token) {
+                    undefined.append(token)
+                }
+            }
+            return undefined
+        }
+
+        // 1. 工具契约目录：覆盖全部操作、读写分离、按问题裁剪
+        let expectedNames: Set<String> = [
+            "query_summary", "query_categories", "query_top", "query_transactions",
+            "query_monthly_trend", "search_transactions", "list_recent",
+            "list_categories", "list_accounts", "query_budget",
+            "add_transaction", "update_transaction", "delete_transaction", "set_budget", "reply",
+        ]
+        expect(&result,
+               Set(AssistantToolCatalog.all.map(\.name)) == expectedNames
+                   && AssistantToolCatalog.readTools.count == 10
+                   && AssistantToolCatalog.writeTools.count == 4
+                   && AssistantToolCatalog.replyTool.kind == .reply,
+               "工具目录类型化覆盖全部 15 个操作且读写分离")
+        let readSelection = AssistantToolCatalog.selection(for: "上个月餐饮支出多少")
+        expect(&result,
+               readSelection.contains { $0.name == "query_categories" }
+                   && readSelection.contains { $0.name == "reply" }
+                   && !readSelection.contains { $0.name == "add_transaction" },
+               "纯查询问题只装载只读工具与 reply")
+        let writeSelection = AssistantToolCatalog.selection(for: "昨天午餐 25 元")
+        let explicitWriteSelection = AssistantToolCatalog.selection(for: "帮我删除刚才那笔交易")
+        let budgetWriteSelection = AssistantToolCatalog.selection(for: "帮我设置下个月预算")
+        let budgetReadSelection = AssistantToolCatalog.selection(for: "这个月预算还剩多少")
+        expect(&result,
+               writeSelection.contains { $0.name == "add_transaction" }
+                   && explicitWriteSelection.contains { $0.name == "delete_transaction" }
+                   && budgetWriteSelection.contains { $0.name == "set_budget" }
+                   && !budgetReadSelection.contains { $0.name == "set_budget" },
+               "记账语句与显式写操作按需装载写工具，纯预算查询保持只读")
+
+        // 2. 工具 Prompt 由目录生成并保持状态注入/长度上限
+        let source = AssistantOperationDTO(
+            type: "query_transactions",
+            start: "2026-12-01",
+            end: "2026-12-17",
+            kind: "expense",
+            category: "餐饮"
+        )
+        let context = AssistantQueryContext(
+            operationType: "query_transactions",
+            kind: "expense",
+            limit: 12,
+            start: "2026-12-01",
+            end: "2026-12-17",
+            month: nil,
+            sourceOperation: source
+        )
+        let prompt = AssistantToolPromptBuilder.build(
+            question: "这笔钱用来干嘛了",
+            currentBookName: "日常账本",
+            categories: Category.defaults,
+            accounts: Account.defaults,
+            history: [
+                AssistantConversationTurn(role: .user, text: "我昨天花了多少钱"),
+                AssistantConversationTurn(role: .assistant, text: "2026-12-17：支出 ¥20.30。"),
+            ],
+            queryContext: context,
+            tools: readSelection,
+            now: now
+        )
+        expect(&result,
+               prompt.contains("{\"tool_calls\"")
+                   && prompt.contains("query_transactions(")
+                   && prompt.contains("这笔钱用来干嘛了")
+                   && prompt.contains("\"operationType\":\"query_transactions\"")
+                   && prompt.contains("inherit")
+                   && prompt.contains("next_month")
+                   && prompt.contains("下下个月")
+                   && prompt.count <= AssistantToolPromptBuilder.maxPromptCharacters,
+               "工具 Prompt 由目录生成并注入状态与日期目录")
+        expect(&result,
+               !prompt.contains("- add_transaction("),
+               "只读问题的工具 Prompt 不暴露写工具")
+
+        let writePrompt = AssistantToolPromptBuilder.build(
+            question: "昨天午餐 25 元",
+            tools: writeSelection,
+            now: now
+        )
+        expect(&result,
+               !writePrompt.contains("上一轮查询条件（JSON")
+                   && writePrompt.contains("- add_transaction("),
+               "无上一轮状态时不注入状态段，记账语句装载 add_transaction")
+
+        let longHistory = [
+            AssistantConversationTurn(role: .user, text: String(repeating: "历", count: 500)),
+            AssistantConversationTurn(role: .assistant, text: String(repeating: "答", count: 500)),
+        ]
+        let longSource = AssistantOperationDTO(
+            type: "query_transactions",
+            start: "2026-12-01",
+            end: "2026-12-17",
+            kind: "expense",
+            limit: 20,
+            query: String(repeating: "商", count: 400),
+            tag: String(repeating: "标", count: 200),
+            sort: "date_desc",
+            category: "餐饮",
+            account: "微信",
+            merchant: "星巴克"
+        )
+        let longContext = AssistantQueryContext(
+            operationType: "query_transactions",
+            kind: "expense",
+            limit: 20,
+            start: "2026-12-01",
+            end: "2026-12-17",
+            month: nil,
+            sourceOperation: longSource
+        )
+        let boundedPrompt = AssistantToolPromptBuilder.build(
+            question: "这笔钱用来干嘛了",
+            categories: Category.defaults,
+            accounts: Account.defaults,
+            history: longHistory,
+            queryContext: longContext,
+            tools: readSelection,
+            now: now
+        )
+        expect(&result,
+               boundedPrompt.count <= AssistantToolPromptBuilder.maxPromptCharacters
+                   && boundedPrompt.contains("这笔钱用来干嘛了")
+                   && boundedPrompt.contains("上一轮查询条件"),
+               "超长历史/上下文下工具 Prompt 仍在上限内且保留当前问题")
+
+        let longObservation = AssistantToolObservation(
+            tool: "query_summary",
+            summary: String(repeating: "结", count: 300)
+        )
+        let continuationPrompt = AssistantToolPromptBuilder.build(
+            question: "帮我分析怎么省钱",
+            tools: readSelection,
+            observations: [
+                AssistantToolObservation(tool: "query_summary", summary: "2026-12：支出 ¥100.00"),
+                longObservation,
+            ],
+            isContinuation: true,
+            now: now
+        )
+        expect(&result,
+               continuationPrompt.contains("{\"tool_calls\":[]}")
+                   && continuationPrompt.contains("上一轮工具结果摘要")
+                   && continuationPrompt.contains("query_summary：")
+                   && longObservation.summary.count == 240
+                   && longObservation.summary.hasSuffix("…"),
+               "续轮 Prompt 回灌工具观察摘要并限制单条长度")
+
+        // 3. 工具调用 GBNF 语法：由目录派生、子集可用、引用规则闭合
+        let grammar = AssistantToolGrammar.response
+        let subsetGrammar = AssistantToolGrammar.response(for: ["query_categories", "reply"])
+        expect(&result,
+               grammar.hasPrefix("root ::= ")
+                   && grammar.contains("\"\\\"query_summary\\\"\"")
+                   && grammar.contains("\"\\\"query_categories\\\"\"")
+                   && grammar.contains("tool_calls")
+                   && undefinedGrammarRules(grammar).isEmpty,
+               "工具调用 GBNF 语法包含全部工具名且引用规则闭合（未定义：\(undefinedGrammarRules(grammar))）")
+        expect(&result,
+               subsetGrammar.contains("query_categories")
+                   && !subsetGrammar.contains("query_summary")
+                   && !subsetGrammar.contains("add_transaction"),
+               "工具子集生成对应语法，不泄露未装载工具")
+
+        // 4. 工具调用解析：新协议、嵌套参数、reply、容错与降级
+        let fencedCall = """
+        ```json
+        {"tool_calls":[{"name":"query_categories","arguments":{"period":"last_month","kind":"expense","limit":5}}]}
+        ```
+        """
+        let singleCall = parseCalls(fencedCall)?.first
+        expect(&result,
+               singleCall?.type == "query_categories"
+                   && singleCall?.period == "last_month"
+                   && singleCall?.kind == "expense"
+                   && singleCall?.limit == 5,
+               "解析 Markdown 包围的单工具调用")
+
+        let multiCalls = parseCalls(
+            #"{"tool_calls":[{"name":"query_transactions","arguments":{"inherit":true,"start":"2026-12-01","end":"2026-12-02"}},{"name":"query_summary","arguments":{"period":"this_month","kind":"expense"}}]}"#
+        )
+        expect(&result,
+               multiCalls?.count == 2
+                   && multiCalls?[0].type == "query_transactions"
+                   && multiCalls?[0].inherit == true
+                   && multiCalls?[1].type == "query_summary"
+                   && multiCalls?[1].period == "this_month",
+               "解析多工具调用并保留 inherit 增量标记")
+
+        let nestedCall = parseCalls(
+            #"{"tool_calls":[{"name":"update_transaction","arguments":{"target":{"merchant":"星巴克"},"changes":{"amount":30,"category":"餐饮"}}}]}"#
+        )?.first
+        expect(&result,
+               nestedCall?.target?.merchant == "星巴克"
+                   && nestedCall?.changes?.amount == 30
+                   && nestedCall?.changes?.category == "餐饮",
+               "解析 update_transaction 的嵌套 target/changes 参数")
+
+        let flatCall = parseCalls(#"{"tool_calls":[{"name":"list_recent","limit":5}]}"#)?.first
+        expect(&result,
+               flatCall?.type == "list_recent" && flatCall?.limit == 5,
+               "兼容参数平铺在调用对象上的工具调用")
+
+        let looseCall = parseCalls("{'tool_calls':[{'name':'query_categories','arguments':{'period':'last_month','kind':'expense',}}],}")
+        expect(&result,
+               looseCall?.first?.type == "query_categories"
+                   && looseCall?.first?.period == "last_month",
+               "工具调用解析复用宽松 JSON 归一化（单引号/尾随逗号）")
+
+        let legacyCall = parseCalls(#"{"operations":[{"type":"list_recent","limit":3}]}"#)?.first
+        expect(&result,
+               legacyCall?.type == "list_recent" && legacyCall?.limit == 3,
+               "兼容旧 operations 协议输出")
+
+        let surrounded = parseCalls(
+            #"好的，结果如下：{"tool_calls":[{"name":"list_accounts","arguments":{}}]} 希望有帮助"#
+        )
+        expect(&result,
+               surrounded?.first?.type == "list_accounts",
+               "从解释文本中提取工具调用 JSON")
+
+        expect(&result,
+               parseReply(#"{"reply":"请补充要查询的时间范围"}"#) == "请补充要查询的时间范围",
+               "解析 reply 澄清响应")
+        expect(&result,
+               parseCalls(#"{"tool_calls":[]}"#)?.isEmpty == true,
+               "解析空 tool_calls 用于续轮结束信号")
+
+        if case .failure(.tooManyOperations(let count, _)) = AssistantToolResponseParser.parse(
+            #"{"tool_calls":[{"name":"list_recent"},{"name":"list_recent"},{"name":"list_recent"},{"name":"list_recent"},{"name":"list_recent"},{"name":"list_recent"},{"name":"list_recent"}]}"#
+        ) {
+            expect(&result, count == 7, "拒绝超过上限的工具调用数量")
+        } else {
+            expect(&result, false, "拒绝超过上限的工具调用数量")
+        }
+        if case .failure(.missingOperationType(let index)) = AssistantToolResponseParser.parse(
+            #"{"tool_calls":[{"arguments":{"limit":1}}]}"#
+        ) {
+            expect(&result, index == 0, "缺少工具名的调用被拒绝")
+        } else {
+            expect(&result, false, "缺少工具名的调用被拒绝")
+        }
+        if case .failure = AssistantToolResponseParser.parse(
+            #"{"tool_calls":[{"name":"query_summary"#
+        ) {
+            expect(&result, true, "不完整工具调用 JSON 被拒绝")
+        } else {
+            expect(&result, false, "不完整工具调用 JSON 被拒绝")
+        }
+
+        // 5. 解析后的工具调用接入 inherit 合并与校验器
+        let inherited = parseCalls(
+            #"{"tool_calls":[{"name":"query_transactions","arguments":{"inherit":true}}]}"#
+        ) ?? []
+        let resolved = AssistantIntentContextResolver.resolve(
+            AssistantIntentEnvelope(operations: inherited),
+            context: context
+        )
+        let validated = try? AssistantIntentValidator.validate(resolved)
+        expect(&result,
+               validated?.operations.first?.start == "2026-12-01"
+                   && validated?.operations.first?.end == "2026-12-17"
+                   && validated?.operations.first?.kind == "expense"
+                   && validated?.operations.first?.category == "餐饮"
+                   && validated?.operations.first?.inherit == nil,
+               "工具调用 inherit 经状态解析后可执行")
+
+        // 6. 会话状态外置：记录最近查询条件与已执行工具，限制长度
+        var state = AssistantAgentState(updatedAt: now.timeIntervalSince1970)
+        expect(&result, state.promptJSON().isEmpty, "无历史状态时不输出状态 JSON")
+        for index in 0..<14 {
+            state.recordQuery(context, tools: ["query_summary"], at: now.timeIntervalSince1970 + Double(index))
+        }
+        let stateJSON = state.promptJSON()
+        expect(&result,
+               state.lastExecutedTools.count == 12
+                   && state.lastQueryContext?.operationType == "query_transactions"
+                   && stateJSON.contains("\"lastQueryContext\"")
+                   && stateJSON.contains("\"lastExecutedTools\"")
+                   && stateJSON.contains("query_transactions"),
+               "Agent 状态保存在代码中并生成紧凑状态 JSON")
     }
 
     private static func checkAutoPostGuard(_ result: inout Result, now: Date) {
