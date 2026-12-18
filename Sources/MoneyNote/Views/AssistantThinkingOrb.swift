@@ -12,9 +12,9 @@ struct AssistantThinkingOrb: View {
     var color: Color = .secondary
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var previousState: State?
-    @State private var transitionStartedAt: TimeInterval = 0
-    @State private var phaseOrigin = Date().timeIntervalSinceReferenceDate
+    @SwiftUI.State private var previousState: State?
+    @SwiftUI.State private var transitionStartedAt: TimeInterval = 0
+    @SwiftUI.State private var phaseOrigin = Date().timeIntervalSinceReferenceDate
 
     private static let particleCount = 72
     private static let transitionDuration = 0.46

@@ -480,17 +480,31 @@ enum AssistantFollowUpIntentParser {
             of: #"\d+(?:\.\d{1,2})?"#,
             options: .regularExpression
         ) != nil {
+            #if DEBUG
+            if question.contains("买") { print("DBG defer=numeric cleaned=\(withoutLimitSlots)") }
+            #endif
             return true
         }
         if AssistantChineseNumberParser.containsLedgerAmount(in: question) {
+            #if DEBUG
+            if question.contains("买") { print("DBG defer=ledgerAmount") }
+            #endif
             return true
         }
 
         let definitional = [
             "是什么", "什么是", "什么意思", "含义", "定义", "概念", "原理", "怎么算",
         ]
-        if definitional.contains(where: question.contains) { return true }
+        if definitional.contains(where: question.contains) {
+            #if DEBUG
+            if question.contains("买") { print("DBG defer=definitional matched=\(definitional.filter { question.contains($0) })") }
+            #endif
+            return true
+        }
         if ["消费税", "增值税", "所得税", "复利", "利率"].contains(where: question.contains) {
+            #if DEBUG
+            if question.contains("买") { print("DBG defer=tax") }
+            #endif
             return true
         }
 
@@ -499,22 +513,43 @@ enum AssistantFollowUpIntentParser {
             "哪里能省", "对比", "比较", "相比", "排行", "最低", "最小", "哪笔",
             "有哪些",
         ]
-        if completeIntent.contains(where: question.contains) { return true }
-        let topDependentIntent = ["最高", "最大", "一笔"]
-        if topDependentIntent.contains(where: question.contains), !requestsTop(question) {
+        if completeIntent.contains(where: question.contains) {
+            #if DEBUG
+            if question.contains("买") { print("DBG defer=completeIntent matched=\(completeIntent.filter { question.contains($0) })") }
+            #endif
             return true
         }
-        if ["怎么", "如何", "帮我"].contains(where: question.contains) { return true }
+        let topDependentIntent = ["最高", "最大", "一笔"]
+        if topDependentIntent.contains(where: question.contains), !requestsTop(question) {
+            #if DEBUG
+            if question.contains("买") { print("DBG defer=topDependent matched=\(topDependentIntent.filter { question.contains($0) })") }
+            #endif
+            return true
+        }
+        if ["怎么", "如何", "帮我"].contains(where: question.contains) {
+            #if DEBUG
+            if question.contains("买") { print("DBG defer=how") }
+            #endif
+            return true
+        }
 
         let writeCues = [
             "记一笔", "记一下", "记账", "新增交易", "新增一笔", "删除", "删掉", "修改",
             "设为", "设成", "设置预算", "调整预算", "入账",
         ]
-        if writeCues.contains(where: question.contains) { return true }
+        if writeCues.contains(where: question.contains) {
+            #if DEBUG
+            if question.contains("买") { print("DBG defer=write matched=\(writeCues.filter { question.contains($0) })") }
+            #endif
+            return true
+        }
 
         let trendCues = ["趋势", "走势", "逐月", "每月", "变化"]
         if context.operationType != "query_monthly_trend",
            trendCues.contains(where: question.contains) {
+            #if DEBUG
+            if question.contains("买") { print("DBG defer=trend matched=\(trendCues.filter { question.contains($0) })") }
+            #endif
             return true
         }
         return false
