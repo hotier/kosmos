@@ -1100,12 +1100,13 @@ enum AssistantV2SelfTest {
             categories: categories,
             now: now
         )?.operations.first
+        let boughtDetailSummary = "\(boughtDetail?.type ?? "nil")/\(boughtDetail?.kind ?? "nil")/\(boughtDetail?.start ?? "nil")/\(boughtDetail?.end ?? "nil")/\(boughtDetail?.limit.map(String.init) ?? "nil")"
         expect(&result,
                boughtDetail?.type == "query_transactions"
                    && boughtDetail?.kind == "expense"
                    && boughtDetail?.start == "2026-12-01"
                    && boughtDetail?.end == "2026-12-17",
-               "“具体买了什么”转为同一时间范围的支出明细")
+               "“具体买了什么”转为同一时间范围的支出明细 [\(boughtDetailSummary)]")
 
         let categoryDetail = AssistantFollowUpIntentParser.parse(
             "餐饮明细",
@@ -1127,11 +1128,12 @@ enum AssistantV2SelfTest {
             categories: categories,
             now: now
         )?.operations.first
+        let detailWithNewRangeSummary = "\(detailWithNewRange?.type ?? "nil")/\(detailWithNewRange?.kind ?? "nil")/\(detailWithNewRange?.start ?? "nil")/\(detailWithNewRange?.end ?? "nil")/\(detailWithNewRange?.limit.map(String.init) ?? "nil")"
         expect(&result,
                detailWithNewRange?.type == "query_transactions"
                    && detailWithNewRange?.start == "2026-11-01"
                    && detailWithNewRange?.end == "2026-11-30",
-               "明细追问可同时切换时间范围")
+               "明细追问可同时切换时间范围 [\(detailWithNewRangeSummary)]")
 
         let detailCategoryBreakdown = AssistantFollowUpIntentParser.parse(
             "这笔钱花在哪些分类",

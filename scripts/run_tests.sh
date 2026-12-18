@@ -25,7 +25,7 @@ for script in "$ROOT"/scripts/test_*.sh; do
 
   # 需要额外目录参数，手动单独运行
   if [ "$name" = "test_entry_runtime.sh" ]; then
-    echo "=== 跳过 $name（需要显式传入测试目录）==="
+    echo "=== 跳过 ${name}（需要显式传入测试目录）==="
     continue
   fi
 
@@ -44,7 +44,7 @@ done
 
 echo ""
 echo "=== 测试汇总 ==="
-echo "通过: $PASS_COUNT，失败: $FAIL_COUNT"
+echo "通过: ${PASS_COUNT}，失败: ${FAIL_COUNT}"
 if [ "$FAIL_COUNT" -ne 0 ]; then
   printf '失败列表:%b\n' "$FAILED_LIST" >&2
   exit 1

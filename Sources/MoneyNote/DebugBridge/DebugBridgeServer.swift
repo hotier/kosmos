@@ -291,7 +291,11 @@ final class DebugBridgeServer: @unchecked Sendable {
             case .accepted:
                 await Task.yield()
             case .idle:
-                continue
+                do {
+                    try await Task.sleep(nanoseconds: 20_000_000)
+                } catch {
+                    return
+                }
             }
         }
     }
@@ -311,7 +315,7 @@ final class DebugBridgeServer: @unchecked Sendable {
             events: Int16(POLLIN),
             revents: 0
         )
-        let pollResult = poll(&descriptor, 1, 100)
+        let pollResult = poll(&descriptor, 1, 0)
         if pollResult < 0 {
             return errno == EINTR ? .idle : .stop
         }

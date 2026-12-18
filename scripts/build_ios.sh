@@ -29,14 +29,14 @@ case "$CONFIGURATION" in
     CONFIG_CAP="Release"
     ;;
   *)
-    echo "错误：MONEYNOTE_CONFIGURATION 仅支持 debug 或 release（当前：$CONFIGURATION）" >&2
+    echo "错误：MONEYNOTE_CONFIGURATION 仅支持 debug 或 release（当前：${CONFIGURATION}）" >&2
     exit 2
     ;;
 esac
 
 for tool in xtool plutil zip; do
   if ! command -v "$tool" >/dev/null 2>&1; then
-    echo "错误：未找到 $tool，请先安装构建依赖（见 README「构建环境」）。" >&2
+    echo "错误：未找到 ${tool}，请先安装构建依赖（见 README「构建环境」）。" >&2
     exit 1
   fi
 done
@@ -89,7 +89,7 @@ if [ ! -f "$APP_DIR/Frameworks/llama.framework/llama" ]; then
   echo "错误：嵌入 llama.framework 后未找到二进制文件" >&2
   exit 1
 fi
-echo "已嵌入 llama.framework（来源：$FW_SRC）"
+echo "已嵌入 llama.framework（来源：${FW_SRC}）"
 
 echo "=== 注入 Info.plist 权限（相机/相册/定位）==="
 PLIST="$APP_DIR/Info.plist"

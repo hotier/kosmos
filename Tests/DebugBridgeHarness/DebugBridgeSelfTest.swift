@@ -127,8 +127,12 @@ enum DebugBridgeSelfTest {
             "origin 必须仅指向 IPv4 loopback"
         )
         result.check(server.endpoint == endpoint, "server.endpoint 应与启动结果一致")
+        let probeDescriptor = try? connectToLoopback(port: port)
+        if let probeDescriptor {
+            close(probeDescriptor)
+        }
         result.check(
-            (try? connectToLoopback(port: port)) != nil,
+            probeDescriptor != nil,
             "应可通过 127.0.0.1 建立 TCP 连接"
         )
         #if os(Linux)
