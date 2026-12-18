@@ -48,6 +48,8 @@ if [ -f "$PLIST" ]; then
     || plutil -insert NSCameraUsageDescription -string "用于拍摄消费小票/账单照片，在设备端离线识别记账。" "$PLIST"
   plutil -replace NSPhotoLibraryUsageDescription -string "用于从相册选择消费截图，在设备端离线识别记账。" "$PLIST" 2>/dev/null \
     || plutil -insert NSPhotoLibraryUsageDescription -string "用于从相册选择消费截图，在设备端离线识别记账。" "$PLIST"
+  plutil -replace NSLocationWhenInUseUsageDescription -string "用于在记账时读取当前位置作为「记录地点」。" "$PLIST" 2>/dev/null \
+    || plutil -insert NSLocationWhenInUseUsageDescription -string "用于在记账时读取当前位置作为「记录地点」。" "$PLIST"
   echo "权限注入完成"
 else
   echo "警告：未找到 $PLIST"

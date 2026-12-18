@@ -59,15 +59,15 @@ struct SavingsGoalsView: View {
                 NewSavingsGoalSheet { goal in
                     store.addSavingsGoal(goal)
                 }
-                .presentationDetents([.height(420)])
-                .presentationSizing(.fitted)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
             }
             .sheet(item: $contributingGoal) { goal in
                 ContributeSheet(goal: goal) { cents in
                     store.contributeSavingsGoal(goal.id, cents: cents)
                 }
-                .presentationDetents([.height(240)])
-                .presentationSizing(.fitted)
+                .presentationDetents([.medium])
+                .presentationDragIndicator(.visible)
             }
             .alert("删除攒钱计划", isPresented: deleteAlertBinding, presenting: pendingDelete) { goal in
                 Button("删除", role: .destructive) {
@@ -90,7 +90,7 @@ struct SavingsGoalsView: View {
 
     // MARK: 目标卡片
     private func goalCard(_ goal: SavingsGoal) -> some View {
-        GlassCard(padding: Theme.Spacing.m) {
+        GlassCard {
             HStack(alignment: .top, spacing: Theme.Spacing.m) {
                 progressRing(goal)
                     .frame(width: 56, height: 56)
@@ -168,34 +168,76 @@ struct SavingsGoalsView: View {
 }
 
 // MARK: - 存入 / 取出弹层
-/// 输入金额（元），正为存入、负为取出。
+/// 选择存入或取出并输入正数金额；确认时转换为带符号分值。
+private enum ContributionAction: String, CaseIterable, Identifiable {
+    case deposit = "存入"
+    case withdrawal = "取出"
+
+    var id: String { rawValue }
+}
+
 private struct ContributeSheet: View {
     let goal: SavingsGoal
     let onConfirm: (Int) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @State private var action: ContributionAction = .deposit
     @State private var amountText = ""
 
     private var cents: Int? {
-        guard let yuan = Double(amountText.trimmingCharacters(in: .whitespaces)), yuan != 0 else { return nil }
-        return Int((yuan * 100).rounded())
+        EntryAmountParser.positiveCents(fromYuanText: amountText)
+    }
+
+    private var validationMessage: String? {
+        let trimmed = amountText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        guard let cents else {
+            return "请输入大于 0 的金额，最多保留两位小数。"
+        }
+        if action == .withdrawal, cents > goal.savedCents {
+            return "取出金额不能超过已攒的 ¥\(Money.grouped(goal.savedCents))。"
+        }
+        return nil
+    }
+
+    private var canConfirm: Bool {
+        guard cents != nil else { return false }
+        return validationMessage == nil
     }
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
+                    Picker("操作", selection: $action) {
+                        ForEach(ContributionAction.allCases) { item in
+                            Text(item.rawValue).tag(item)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                } header: {
+                    Text("为「\(goal.name)」调整")
+                }
+
+                Section {
                     HStack {
                         Text("¥")
                             .foregroundStyle(.secondary)
-                        TextField("金额（正数为存入，负数为取出）", text: $amountText)
-                            .keyboardType(.numbersAndPunctuation)
+                        TextField("0.00", text: $amountText)
+                            .keyboardType(.decimalPad)
                             .monospacedDigit()
+                            .accessibilityLabel("\(action.rawValue)金额，单位元")
                     }
                 } header: {
-                    Text("为「\(goal.name)」调整")
+                    Text("\(action.rawValue)金额")
                 } footer: {
-                    Text("已攒 ¥\(Money.grouped(goal.savedCents)) / 目标 ¥\(Money.grouped(goal.targetCents))")
+                    VStack(alignment: .leading, spacing: 6) {
+                        if let validationMessage {
+                            Label(validationMessage, systemImage: "exclamationmark.circle.fill")
+                                .foregroundStyle(Theme.danger)
+                        }
+                        Text("已攒 ¥\(Money.grouped(goal.savedCents)) / 目标 ¥\(Money.grouped(goal.targetCents))")
+                    }
                 }
             }
             .navigationTitle("存入 / 取出")
@@ -207,10 +249,11 @@ private struct ContributeSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("确定") {
-                        if let cents { onConfirm(cents) }
+                        guard canConfirm, let cents else { return }
+                        onConfirm(action == .deposit ? cents : -cents)
                         dismiss()
                     }
-                    .disabled(cents == nil)
+                    .disabled(!canConfirm)
                     .frame(minHeight: 44)
                 }
             }
@@ -238,8 +281,7 @@ private struct NewSavingsGoalSheet: View {
     ]
 
     private var targetCents: Int? {
-        guard let yuan = Double(targetText.trimmingCharacters(in: .whitespaces)), yuan > 0 else { return nil }
-        return Int((yuan * 100).rounded())
+        EntryAmountParser.positiveCents(fromYuanText: targetText)
     }
 
     private var canSave: Bool {
@@ -251,6 +293,8 @@ private struct NewSavingsGoalSheet: View {
             Form {
                 Section("计划信息") {
                     TextField("计划名称", text: $name)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
                 }
 
                 Section {
@@ -276,7 +320,7 @@ private struct NewSavingsGoalSheet: View {
 
                 Section("图标") {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Theme.Spacing.s), count: 4), spacing: Theme.Spacing.s) {
-                        ForEach(iconChoices, id: \.self) { symbol in
+                        ForEach(Array(iconChoices.enumerated()), id: \.element) { _, symbol in
                             Button {
                                 icon = symbol
                             } label: {
@@ -290,7 +334,7 @@ private struct NewSavingsGoalSheet: View {
                                     )
                             }
                             .buttonStyle(.plain)
-                            .accessibilityLabel("图标 \(symbol)")
+                            .accessibilityLabel(iconLabel(for: symbol))
                             .accessibilityAddTraits(icon == symbol ? [.isSelected] : [])
                         }
                     }
@@ -319,16 +363,28 @@ private struct NewSavingsGoalSheet: View {
 
     private func save() {
         guard let targetCents else { return }
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd"
         let goal = SavingsGoal(
             bookId: store.currentBookId,
             name: name.trimmingCharacters(in: .whitespaces),
             icon: icon,
             targetCents: targetCents,
-            deadline: hasDeadline ? formatter.string(from: deadlineDate) : nil
+            deadline: hasDeadline ? AppDate.dayString(deadlineDate) : nil
         )
         onSave(goal)
         dismiss()
+    }
+
+    private func iconLabel(for symbol: String) -> String {
+        switch symbol {
+        case "target": "目标"
+        case "airplane": "旅行"
+        case "house.fill": "住房"
+        case "car.fill": "购车"
+        case "gift.fill": "礼物"
+        case "heart.fill": "心愿"
+        case "graduationcap.fill": "学业"
+        case "bag.fill": "购物"
+        default: "图标"
+        }
     }
 }

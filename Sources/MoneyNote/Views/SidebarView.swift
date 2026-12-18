@@ -2,18 +2,17 @@ import SwiftUI
 
 // MARK: - 侧边抽屉
 /// 侧边栏内容（铺满一屏、可滚动）：
-/// 头像昵称 → 月历卡 → 「更多功能」九宫格（3列）→ 「快捷记账」3列 → 底部列表行（设置 / AI助手）。
-/// 所有入口点击后调用 onNavigate(destination)；关闭按钮调用 onClose。
+/// 头像昵称 → 月历卡 → 「更多功能」三列宫格 → 「快捷记账」三列宫格 → 底部列表行（设置 / AI助手）。
 struct SidebarView: View {
     let onNavigate: (SidebarDestination) -> Void
+    let onOpenAssistant: () -> Void
     let onClose: () -> Void
+    @AccessibilityFocusState private var closeButtonFocused: Bool
 
-    // 「更多功能」九宫格（3 列，共 7 项）
     private let moreFeatures: [SidebarDestination] = [
         .stats, .assets, .books, .budget, .savings, .widget, .categories,
     ]
 
-    // 「快捷记账」3 列
     private let quickActions: [SidebarDestination] = [
         .scan, .importExport, .autoRecord, .scheduled,
     ]
@@ -40,14 +39,22 @@ struct SidebarView: View {
             }
             .scrollIndicators(.hidden)
         }
+        .accessibilityAction(.escape) {
+            onClose()
+        }
+        .onAppear {
+            Task { @MainActor in
+                await Task.yield()
+                closeButtonFocused = true
+            }
+        }
     }
 
-    // MARK: 背景（水豚橙点缀 + 浅色分组）
+    // MARK: 背景
     private var background: some View {
         ZStack {
             Color(.systemGroupedBackground)
                 .ignoresSafeArea()
-            // 顶部橙色柔光点缀
             RadialGradient(
                 colors: [Theme.accent.opacity(0.22), Theme.accent.opacity(0.0)],
                 center: .topLeading,
@@ -87,12 +94,13 @@ struct SidebarView: View {
     }
 
     private var closeButton: some View {
-        GlassCircleButton(systemImage: "xmark", size: 40, label: "关闭侧边栏") {
+        GlassCircleButton(systemImage: "xmark", size: 44, label: "关闭侧边栏") {
             onClose()
         }
+        .accessibilityFocused($closeButtonFocused)
     }
 
-    // MARK: 分组（九宫格 / 快捷记账）
+    // MARK: 分组（更多功能 / 快捷记账）
     private func section(title: String, items: [SidebarDestination]) -> some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.s) {
             Text(title)
@@ -140,42 +148,49 @@ struct SidebarView: View {
     // MARK: 底部列表行（设置 / AI助手）
     private var bottomRows: some View {
         VStack(spacing: 0) {
-            bottomRow(.settings)
+            bottomRow(title: "设置", symbolName: SidebarDestination.settings.symbolName) {
+                onNavigate(.settings)
+            }
             Divider().padding(.leading, 52)
-            bottomRow(.assistant)
+            bottomRow(title: "AI助手", symbolName: "sparkles") {
+                onOpenAssistant()
+            }
         }
         .background(Color(.secondarySystemGroupedBackground))
         .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
     }
 
-    private func bottomRow(_ destination: SidebarDestination) -> some View {
-        Button {
-            onNavigate(destination)
-        } label: {
+    private func bottomRow(
+        title: String,
+        symbolName: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
             HStack(spacing: Theme.Spacing.m) {
-                Image(systemName: destination.symbolName)
+                Image(systemName: symbolName)
                     .font(.body.weight(.medium))
                     .foregroundStyle(Theme.accent)
                     .frame(width: 28)
-                Text(destination.rawValue)
+                Text(title)
                     .font(.body)
                     .foregroundStyle(.primary)
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.right")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
             }
             .padding(.horizontal, Theme.Spacing.m)
             .frame(minHeight: 52)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(destination.rawValue)
+        .accessibilityLabel(title)
     }
 }
 
 #Preview {
-    SidebarView(onNavigate: { _ in }, onClose: {})
+    SidebarView(onNavigate: { _ in }, onOpenAssistant: {}, onClose: {})
         .environment(Store())
         .frame(width: 375, height: 812)
 }

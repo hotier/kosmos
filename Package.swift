@@ -44,7 +44,16 @@ let package = Package(
 
         .target(
             name: "MoneyNote",
-            dependencies: ["MNShim"]
+            dependencies: ["MNShim", "MNDownloadResumeBridge"]
+        ),
+
+        .target(
+            name: "MNDownloadResumeBridge",
+            path: "Sources/MNDownloadResumeBridge",
+            publicHeadersPath: "include",
+            cSettings: [
+                .unsafeFlags(["-fobjc-arc"]),
+            ]
         ),
     ]
 )

@@ -8,6 +8,7 @@ struct TransactionRow: View {
     let category: Category?
     let account: Account?
     let toAccount: Account?
+    var hideAmount: Bool = false
 
     var body: some View {
         HStack(spacing: 12) {
@@ -31,7 +32,7 @@ struct TransactionRow: View {
 
             Spacer()
 
-            Text("\(tx.signPrefix)¥\(Money.display(tx.amountCents))")
+            Text(hideAmount ? "••••" : "\(tx.signPrefix)¥\(Money.display(tx.amountCents))")
                 .font(.body.weight(.semibold))
                 .foregroundStyle(Theme.amountColor(for: tx.type))
                 .monospacedDigit()
@@ -43,9 +44,11 @@ struct TransactionRow: View {
 
     @ViewBuilder private var subtitle: some View {
         HStack(spacing: 6) {
-            if let note = tx.note, !note.isEmpty {
-                Text(note)
-            }
+            let t = AppDate.timePart(tx.date)
+            if !t.isEmpty { Text(t).monospacedDigit() }
+            let m = tx.merchantOrNote
+            if !m.isEmpty { Text(m) }
+            if let p = tx.productName, !p.isEmpty { Text("· \(p)") }
             switch tx.type {
             case .transfer:
                 if let a = account?.name, let b = toAccount?.name {
@@ -59,8 +62,12 @@ struct TransactionRow: View {
 
     private var accessibilityDescription: String {
         let categoryName = category?.name ?? "未分类"
-        let notePart = (tx.note?.isEmpty == false) ? "，\(tx.note!)" : ""
-        return "\(categoryName)\(notePart)，\(tx.type.displayName) \(Money.display(tx.amountCents)) 元"
+        let m = tx.merchantOrNote
+        let notePart = m.isEmpty ? "" : "，\(m)"
+        let amountPart = hideAmount
+            ? "金额已隐藏"
+            : "\(tx.type.displayName) \(Money.display(tx.amountCents)) 元"
+        return "\(categoryName)\(notePart)，\(amountPart)"
     }
 }
 
@@ -92,69 +99,104 @@ struct CategoryChip: View {
     }
 }
 
-/// 顶部月度切换菜单（HomeView / StatsView / BudgetView 复用）。
-struct MonthPickerMenu: View {
-    let months: [String]
-    @Binding var selected: String
-    var trailingIcon: String = "chevron.down"
+
+/// 账本切换按钮与紧凑选择弹层（HomeView / StatsView 复用）。
+struct BookSwitcherButton: View {
+    @Environment(Store.self) private var store
+    @State private var isPresented = false
 
     var body: some View {
-        Menu {
-            ForEach(months, id: \.self) { month in
-                Button {
-                    selected = month
-                } label: {
-                    if month == selected {
-                        Label(MonthFormatter.display(month), systemImage: "checkmark")
-                    } else {
-                        Text(MonthFormatter.display(month))
-                    }
-                }
-            }
+        Button {
+            isPresented.toggle()
         } label: {
             HStack(spacing: 4) {
-                Text(MonthFormatter.display(selected))
+                Image(systemName: store.currentBook.icon)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Theme.accent)
+                Text(store.currentBook.name)
                     .font(.subheadline.weight(.medium))
-                Image(systemName: trailingIcon)
-                    .font(.caption2)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: 120, alignment: .leading)
+                Image(systemName: "chevron.down")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 12)
+            .frame(minHeight: 44)
+            .background(GlassCapsuleShape(interactive: true))
+            .clipShape(Capsule(style: .continuous))
+            .contentShape(Capsule())
+            .fixedSize(horizontal: true, vertical: false)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("切换账本，当前 \(store.currentBook.name)")
+        .accessibilityValue(isPresented ? "已展开" : "已收起")
+        .accessibilityHint(isPresented ? "收起账本列表" : "展开账本列表")
+        .popover(
+            isPresented: $isPresented,
+            attachmentAnchor: .rect(.bounds),
+            arrowEdge: .top
+        ) {
+            bookPicker
+                .presentationCompactAdaptation(.popover)
+        }
+    }
+
+    private var bookPicker: some View {
+        VStack(spacing: 2) {
+            ForEach(store.books) { book in
+                let selected = book.id == store.currentBookId
+                Button {
+                    store.switchBook(book.id)
+                    isPresented = false
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: book.icon)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(selected ? Theme.accent : .secondary)
+                            .frame(width: 20)
+                            .accessibilityHidden(true)
+                        Text(book.name)
+                            .font(.body)
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .frame(maxWidth: 180, alignment: .leading)
+                        Spacer(minLength: 12)
+                        Image(systemName: "checkmark")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(Theme.accent)
+                            .frame(width: 18)
+                            .opacity(selected ? 1 : 0)
+                            .accessibilityHidden(true)
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 44)
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(selected ? Theme.accent.opacity(0.12) : Color.clear)
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(book.name)
+                .accessibilityAddTraits(selected ? [.isSelected] : [])
             }
         }
-        .accessibilityLabel("切换月份，当前 \(MonthFormatter.display(selected))")
+        .padding(6)
+        .fixedSize(horizontal: true, vertical: false)
     }
 }
 
-/// 空状态占位。
-struct EmptyStateView: View {
-    let icon: String
-    let title: String
-    var message: String? = nil
-    var actionTitle: String? = nil
-    var action: (() -> Void)? = nil
+/// 系统分隔线：与原生 List / Form 保持同一套颜色和深浅语义。
+struct SubtleDivider: View {
+    var leadingInset: CGFloat = 0
 
     var body: some View {
-        VStack(spacing: 12) {
-            Image(systemName: icon)
-                .font(.system(size: 44))
-                .foregroundStyle(.tertiary)
-            Text(title)
-                .font(.headline)
-                .foregroundStyle(.secondary)
-            if let message {
-                Text(message)
-                    .font(.footnote)
-                    .foregroundStyle(.tertiary)
-                    .multilineTextAlignment(.center)
-            }
-            if let actionTitle, let action {
-                Button(action: action) {
-                    Text(actionTitle)
-                }
-                .buttonStyle(.borderedProminent)
-                .padding(.top, 4)
-            }
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 40)
-        .accessibilityElement(children: .contain)
+        Divider()
+            .padding(.leading, leadingInset)
+            .accessibilityHidden(true)
     }
 }

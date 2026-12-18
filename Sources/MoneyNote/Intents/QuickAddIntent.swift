@@ -26,15 +26,87 @@ struct QuickAddTransactionIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        let cents = Int((abs(amount) * 100).rounded())
-        guard cents > 0 else {
-            return .result(dialog: "金额无效，请输入大于 0 的金额。")
-        }
-        // 复用 App 内的 Store（同一 JSON 存储路径，保证一致）
+        let amountText = String(amount)
         let store = SharedStore.shared
-        let tx = store.quickAdd(note: note, amountCents: cents, type: type.txType)
-        let categoryName = store.category(tx.categoryId)?.name ?? "未分类"
-        return .result(dialog: "已记一笔：\(note) \(Money.display(cents)) 元，分类 \(categoryName)。")
+        let processor = QuickAddInboxProcessor(
+            ledger: store,
+            inbox: .shared
+        )
+
+        guard let signedCents = LedgerEntityResolver.cents(fromYuan: amount),
+              abs(signedCents) > 0 else {
+            do {
+                let result = try processor.recordRejectedNew(
+                    note: note,
+                    amountText: amountText,
+                    type: type.txType,
+                    origin: .appIntent,
+                    reasons: ["金额无效，请输入大于 0 的金额。"]
+                )
+                return .result(
+                    dialog: "金额无效，已保存到 QuickAdd 收件箱（请求 \(Self.reference(for: result.record.id))），请打开 MoneyNote 修改后重试。"
+                )
+            } catch {
+                return .result(dialog: "金额无效，且保存到 QuickAdd 收件箱失败：\(error.localizedDescription)")
+            }
+        }
+
+        do {
+            let result = try await processor.submitNew(
+                note: note,
+                amountText: amountText,
+                type: type.txType,
+                origin: .appIntent
+            )
+            let reference = Self.reference(for: result.record.id)
+            switch result {
+            case .completed(let record, let replayed):
+                guard let receipt = record.receipt else {
+                    return .result(dialog: "收件箱记录缺少入账回执（请求 \(reference)），请打开 MoneyNote 核对。")
+                }
+                let transaction = store.transactions.first(where: { $0.id == receipt.transactionId })
+                    ?? receipt.transaction
+                let categoryName = store.category(transaction.categoryId)?.name ?? "未分类"
+                let displayNote = note.trimmingCharacters(in: .whitespacesAndNewlines)
+                let summaryNote = displayNote.isEmpty ? "无备注" : displayNote
+                let prefix = replayed ? "命中此前入账记录" : "本次新入账"
+                return .result(
+                    dialog: "\(prefix)：\(summaryNote) \(Money.display(receipt.entry.amountCents)) 元，分类 \(categoryName)。请求 \(reference)。"
+                )
+            case .pendingReview(let record):
+                let detail = record.reasons.first ?? "字段不完整或存在歧义"
+                return .result(
+                    dialog: "已保存到 QuickAdd 收件箱（请求 \(reference)，等待核对）：\(detail) 请打开 MoneyNote 补全后确认。"
+                )
+            case .failed(let record):
+                let detail = record.lastError
+                    ?? record.reasons.first
+                    ?? "账目未通过校验"
+                return .result(
+                    dialog: "未入账，已保存为失败请求（请求 \(reference)）：\(detail) 请打开 MoneyNote 修改后重试。"
+                )
+            case .conflict(let record):
+                let detail = record.lastError
+                    ?? record.reasons.first
+                    ?? "提交发生冲突"
+                return .result(
+                    dialog: "提交发生冲突，已保留请求（请求 \(reference)）：\(detail) 请打开 MoneyNote 核对后重试。"
+                )
+            case .busy:
+                return .result(dialog: "这笔请求正在处理中（请求 \(reference)），请稍后打开 MoneyNote 查看结果。")
+            case .stale:
+                return .result(dialog: "请求状态已变化（请求 \(reference)），原记录已保留，请打开 MoneyNote 查看最新状态。")
+            case .superseded:
+                return .result(dialog: "这笔请求已另存为新请求（原请求 \(reference)），请打开 MoneyNote 查看核对结果。")
+            }
+        } catch {
+            return .result(dialog: "保存到 QuickAdd 收件箱失败：\(error.localizedDescription)")
+        }
+    }
+
+    private static func reference(for id: String) -> String {
+        guard id.count > 18 else { return id }
+        return "\(id.prefix(12))…\(id.suffix(6))"
     }
 }
 

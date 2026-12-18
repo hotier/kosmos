@@ -7,9 +7,11 @@ enum Theme {
     // MARK: 品牌色（蓝白配色，明暗自适应）
     static let accent = Color(light: 0x2F6BFF, dark: 0x6E9BFF)        // 主色：品牌蓝
     static let accentDeep = Color(light: 0x1F4FD8, dark: 0x4C7BFF)
-    static let income = Color(light: 0x1F9D55, dark: 0x4FD98A)        // 收入：绿
+    static let income = Color(light: 0x117A3E, dark: 0x4FD98A)        // 收入：绿
     static let expense = Color(light: 0x2F6BFF, dark: 0x6E9BFF)      // 支出：蓝
     static let transfer = Color(light: 0x7B61C9, dark: 0xA48BFF)     // 转账：紫
+    static let warning = Color(light: 0xA05A00, dark: 0xFFB340)
+    static let danger = Color(light: 0xC9342B, dark: 0xFF6961)
 
     /// 页面背景（浅蓝白渐变，衬托玻璃）
     static var pageBackground: LinearGradient {
@@ -62,6 +64,7 @@ enum Theme {
     enum Radius {
         static let card: CGFloat = 20
         static let chip: CGFloat = 12
+        static let small: CGFloat = 6      // 小方块/小格子（日历热力图格等）
         static let pill: CGFloat = 999
     }
 }
@@ -84,6 +87,7 @@ struct ContentCard<Content: View>: View {
 // MARK: - 玻璃卡片（浮层 / 强调区块用）
 // iOS 26+ 用原生 glassEffect；低版本回退 ultraThinMaterial。
 struct GlassCard<Content: View>: View {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     var radius: CGFloat = Theme.Radius.card
     var tint: Color? = nil
     var padding: CGFloat = 16
@@ -102,7 +106,15 @@ struct GlassCard<Content: View>: View {
     }
 
     @ViewBuilder private var glassBackground: some View {
-        if #available(iOS 26.0, *) {
+        if reduceTransparency {
+            ZStack {
+                shape.fill(Color(.secondarySystemGroupedBackground))
+                if let tint {
+                    shape.fill(tint.opacity(0.14))
+                }
+            }
+            .overlay(shape.strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5))
+        } else if #available(iOS 26.0, *) {
             if let tint {
                 shape
                     .fill(.clear)
@@ -117,27 +129,6 @@ struct GlassCard<Content: View>: View {
                 .fill(.ultraThinMaterial)
                 .overlay(shape.strokeBorder(Color.white.opacity(0.25), lineWidth: 0.5))
         }
-    }
-}
-
-// MARK: - 格式化
-enum Money {
-    static func format(_ cents: Int) -> String {
-        String(format: "%.2f", Double(cents) / 100)
-    }
-
-    static func display(_ cents: Int) -> String {
-        let yuan = abs(cents) / 100
-        let frac = abs(cents) % 100
-        return "\(yuan).\(frac < 10 ? "0" : "")\(frac)"
-    }
-
-    static func grouped(_ cents: Int) -> String {
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .decimal
-        formatter.minimumFractionDigits = 2
-        formatter.maximumFractionDigits = 2
-        return formatter.string(from: NSNumber(value: Double(abs(cents)) / 100)) ?? display(cents)
     }
 }
 
@@ -158,14 +149,5 @@ extension UIColor {
             blue: CGFloat(rgb & 0xff) / 255,
             alpha: 1
         )
-    }
-}
-
-// MARK: - 月份格式
-enum MonthFormatter {
-    static func display(_ month: String) -> String {
-        let parts = month.split(separator: "-")
-        guard parts.count == 2, let m = Int(parts[1]) else { return month }
-        return "\(parts[0])年\(m)月"
     }
 }

@@ -15,367 +15,489 @@ import os
 struct RuleNLEngine: LocalAIEngine {
     var kind: LocalEngineUsed { .rule }
 
-    func isAvailable() async -> Bool { true }
+    private struct NormalizedRegion: Sendable {
+        let x: Double
+        let y: Double
+        let width: Double
+        let height: Double
 
-    // MARK: - 文本解析
-    func parseText(_ text: String, context: LocalAIContext) async throws -> [BillInfo] {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return [] }
-
-        // 多笔拆分：按常见分隔（，。；; 换行 以及「然后/还有/另外」）切句子，逐句解析
-        let segments = Self.splitSegments(trimmed)
-        var bills: [BillInfo] = []
-        for seg in segments {
-            if let bill = parseSingle(seg, context: context) {
-                bills.append(bill)
+        init?(rect: CGRect) {
+            let x = Double(rect.minX)
+            let y = Double(rect.minY)
+            let width = Double(rect.width)
+            let height = Double(rect.height)
+            guard x.isFinite, y.isFinite, width.isFinite, height.isFinite,
+                  x >= 0, y >= 0, width > 0, height > 0,
+                  x + width <= 1, y + height <= 1 else {
+                return nil
             }
+            self.x = x
+            self.y = y
+            self.width = width
+            self.height = height
         }
-        // 单句兜底：整句再试一次
-        if bills.isEmpty, let bill = parseSingle(trimmed, context: context) {
-            bills.append(bill)
-        }
-        return bills
     }
 
-    // MARK: - 图片解析：OCR → 账单截图专用提取
+    private struct CaptureLine: Sendable {
+        let rawText: String
+        let trimmedText: String
+        let lineNumber: Int
+        let normalizedRegion: NormalizedRegion?
+
+        init(rawText: String, lineNumber: Int, region: CGRect? = nil) {
+            self.rawText = rawText
+            self.trimmedText = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+            self.lineNumber = lineNumber
+            self.normalizedRegion = region.flatMap { NormalizedRegion(rect: $0) }
+        }
+
+        var locator: CaptureLocator {
+            if let normalizedRegion {
+                return .normalizedRegion(
+                    x: normalizedRegion.x,
+                    y: normalizedRegion.y,
+                    width: normalizedRegion.width,
+                    height: normalizedRegion.height
+                )
+            }
+            return .textLine(lineNumber)
+        }
+    }
+
+    private struct RegexMatch {
+        let fullText: String
+        let groupTexts: [String]
+
+        func group(_ index: Int) -> String? {
+            if index == 0 { return fullText }
+            guard index > 0, index <= groupTexts.count else { return nil }
+            let value = groupTexts[index - 1]
+            return value.isEmpty ? nil : value
+        }
+    }
+
+    private struct AmountMatch {
+        let value: Double
+        let rawText: String
+        let locator: CaptureLocator?
+        let keyword: String?
+    }
+
+    private struct DateDetail {
+        let value: String
+        let rawText: String?
+        let isDefault: Bool
+    }
+
+    func isAvailable() async -> Bool { true }
+
     func parseImage(_ image: UIImage, context: LocalAIContext) async throws -> [BillInfo] {
-        let ocr = try await Self.ocr(image: image)
-        diagLog("RuleEngine", "OCR 全文(\(ocr.count)字):\n\(ocr.prefix(1500))")
-        let bill = Self.extractBillFromScreenshot(ocr, context: context)
-        diagLog("RuleEngine", "截图提取结果: \(bill.map { "金额=\($0.amount ?? 0) 商户=\($0.note ?? "-") 分类=\($0.category ?? "-") 日期=\($0.time ?? "-")" } ?? "无")")
-        return bill.map { [$0] } ?? []
+        #if DEBUG
+        let trace = DebugAITraceStore.shared.begin(
+            kind: .imageBill,
+            modelID: "rule-nl",
+            stage: .inference
+        )
+        #endif
+        do {
+        try Task.checkCancellation()
+        let lines: [CaptureLine]
+        do {
+            lines = try await Self.recognizeLines(image: image)
+        } catch {
+            if Task.isCancelled { throw CancellationError() }
+            throw error
+        }
+        try Task.checkCancellation()
+        let ocr = lines.map(\.trimmedText).joined(separator: "\n")
+        diagLog("RuleEngine", "OCR 全文(\(ocr.count)字):\n\(ocr.prefix(1500))", category: .ai)
+        #if DEBUG
+        DebugAITraceStore.shared.transition(trace, to: .parsing)
+        #endif
+        let bill = Self.extractBill(from: lines, context: context, captureSource: .vision)
+        diagLog("RuleEngine", "截图提取结果: \(bill.map { "金额=\($0.amount ?? 0) 商户=\($0.merchant ?? "-") 分类=\($0.category ?? "-") 日期=\($0.time ?? "-")" } ?? "无")", category: .ai)
+        let bills = bill.map { [$0] } ?? []
+        #if DEBUG
+        DebugAITraceStore.shared.finish(
+            trace,
+            status: .succeeded,
+            stage: .completed,
+            ocrText: ocr,
+            parsedCount: bills.count
+        )
+        #endif
+        return bills
+        } catch {
+            #if DEBUG
+            DebugAITraceStore.shared.finish(trace, error: error)
+            #endif
+            throw error
+        }
     }
 
     // MARK: - 账单/支付截图专用提取（OCR 全屏文字 → 1 笔）
     // 通用规则，不依赖固定布局：优先取「实付/合计/付款」等关键词旁的金额，排除电话/订单号/优惠。
-    static func extractBillFromScreenshot(_ text: String, context: LocalAIContext) -> BillInfo? {
-        let lines = text.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
-        let joined = lines.joined(separator: "\n")
+
+    private static func extractBill(
+        from lines: [CaptureLine],
+        context: LocalAIContext,
+        captureSource: CaptureSource
+    ) -> BillInfo? {
+        let processableLines = lines.filter { !$0.trimmedText.isEmpty }
+        let joined = processableLines.map(\.trimmedText).joined(separator: "\n")
+        let confidence = 0.6
 
         // 1) 找“最终支付/扣费”关键词旁的金额（各 App 通用）
         let payKeywords = ["实付款", "实付", "实际支付", "实际付款", "付款金额", "支付金额", "支付成功",
                            "已支付", "应付", "待付款", "合计", "总计", "订单金额", "支付",
                            "扣费", "扣款", "消费", "交易金额", "订单总价", "实收"]
-        var amount: Double?
+        var amountMatch: AmountMatch?
         for kw in payKeywords {
             let p1 = "\(kw)[^0-9\\-]{0,8}[-¥￥]?\\s*([0-9]+(?:\\.[0-9]{1,2})?)"
-            if let v = firstMatch(joined, pattern: p1, group: 1), let d = Double(v), d > 0, d < 100000 {
-                amount = d; break
+            guard let match = firstRegexMatch(joined, pattern: p1),
+                  let v = match.group(1),
+                  let d = Double(v),
+                  d > 0, d < 100000 else {
+                continue
             }
+            let rawText = match.fullText.trimmingCharacters(in: .whitespacesAndNewlines)
+            let line = locateLine(in: processableLines, containingAll: [kw, v])
+                ?? locateLine(in: processableLines, containingAny: [v, kw])
+            amountMatch = AmountMatch(
+                value: d,
+                rawText: rawText,
+                locator: line?.locator,
+                keyword: kw
+            )
+            break
         }
         // 1b) 独立的带符号金额行（如公交扣费「-1.60」「- ¥1.60」），单独成行且是唯一金额时采纳
-        if amount == nil {
-            for line in lines {
-                if let d = firstMatch(line, pattern: "^[-¥￥\\s]*([0-9]+\\.[0-9]{1,2})$", group: 1),
+        if amountMatch == nil {
+            for line in processableLines {
+                if let match = firstRegexMatch(
+                    line.trimmedText,
+                    pattern: "^[-¥￥\\s]*([0-9]+\\.[0-9]{1,2})$"
+                ),
+                   let d = match.group(1),
                    let v = Double(d), v > 0, v < 5000 {
-                    amount = v; break
+                    amountMatch = AmountMatch(
+                        value: v,
+                        rawText: line.trimmedText,
+                        locator: line.locator,
+                        keyword: nil
+                    )
+                    break
                 }
             }
         }
         // 2) 退化：全屏所有“¥数字”，取最大的合理值（<5000）
-        if amount == nil {
-            let all = allMatches(joined, pattern: "[-¥￥]\\s*([0-9]+(?:\\.[0-9]{1,2})?)", group: 1)
-                .compactMap { Double($0) }.filter { $0 > 0 && $0 < 5000 }
-            amount = all.max()
+        if amountMatch == nil {
+            let pattern = "[-¥￥]\\s*([0-9]+(?:\\.[0-9]{1,2})?)"
+            var best: (value: Double, rawText: String, group: String)?
+            for match in allRegexMatches(joined, pattern: pattern) {
+                guard let rawNumber = match.group(1),
+                      let value = Double(rawNumber),
+                      value > 0, value < 5000 else {
+                    continue
+                }
+                if best == nil || value > best!.value {
+                    best = (
+                        value: value,
+                        rawText: match.fullText.trimmingCharacters(in: .whitespacesAndNewlines),
+                        group: rawNumber
+                    )
+                }
+            }
+            if let best {
+                let line = locateLine(in: processableLines, containingAll: [best.rawText])
+                    ?? locateLine(in: processableLines, containingAny: [best.group, best.rawText])
+                amountMatch = AmountMatch(
+                    value: best.value,
+                    rawText: best.rawText,
+                    locator: line?.locator,
+                    keyword: nil
+                )
+            }
         }
-        guard let finalAmount = amount else { return nil }
+        guard let finalAmount = amountMatch else { return nil }
 
         var bill = BillInfo()
-        bill.amount = -abs(finalAmount)
+        bill.amount = -abs(finalAmount.value)
         bill.type = .expense
-        bill.note = extractMerchant(from: lines)
-        bill.category = guessCategoryForScreenshot(joined)
-        bill.time = extractDateFromScreenshot(joined, now: context.now)
-        bill.confidence = 0.6
+        let merchantMatch = extractMerchantMatch(from: processableLines)
+        bill.merchant = merchantMatch?.value
+        let categoryMatch = categoryMatch(in: joined)
+        bill.category = categoryMatch?.name
+        let dateMatch = extractDateFromScreenshotDetail(joined, now: context.now)
+        bill.time = dateMatch.value
+        bill.confidence = confidence
+
+        var evidence: [CaptureEvidence] = [
+            CaptureEvidence(
+                source: .extraction,
+                field: .amount,
+                captureSource: captureSource,
+                rawText: finalAmount.rawText,
+                locator: finalAmount.locator,
+                confidence: confidence
+            ),
+        ]
+        let typeKeyword = finalAmount.keyword
+        let typeLine = typeKeyword.flatMap {
+            locateLine(in: processableLines, containingAll: [$0])
+        } ?? locateLine(in: processableLines, containingAny: [finalAmount.rawText])
+        evidence.append(CaptureEvidence(
+            source: .extraction,
+            field: .type,
+            captureSource: captureSource,
+            rawText: typeKeyword ?? finalAmount.rawText,
+            locator: typeLine?.locator ?? finalAmount.locator,
+            confidence: confidence
+        ))
+        if let merchantMatch {
+            evidence.append(CaptureEvidence(
+                source: .extraction,
+                field: .merchant,
+                captureSource: captureSource,
+                rawText: merchantMatch.value,
+                locator: merchantMatch.line.locator,
+                confidence: confidence
+            ))
+        }
+        if let categoryMatch {
+            let line = locateLine(
+                in: processableLines,
+                containingAny: [categoryMatch.keyword]
+            )
+            evidence.append(CaptureEvidence(
+                source: .extraction,
+                field: .category,
+                captureSource: captureSource,
+                rawText: categoryMatch.keyword,
+                locator: line?.locator,
+                confidence: confidence
+            ))
+        }
+        if let rawDate = dateMatch.rawText, !dateMatch.isDefault {
+            let line = locateLine(in: processableLines, containingAny: [rawDate])
+            evidence.append(CaptureEvidence(
+                source: .extraction,
+                field: .date,
+                captureSource: captureSource,
+                rawText: rawDate,
+                locator: line?.locator,
+                confidence: confidence
+            ))
+        } else {
+            evidence.append(CaptureEvidence(
+                source: .systemDefault,
+                field: .date,
+                captureSource: captureSource,
+                rawText: nil,
+                locator: nil,
+                confidence: nil
+            ))
+        }
+        bill.evidence = CaptureEvidence.deduplicated(evidence)
         return bill
     }
 
     // 商户：优先顶部含“店/商家/餐厅”等或第一行有意义的中文短行；排除金额/电话/地址关键词
-    static func extractMerchant(from lines: [String]) -> String? {
+
+    private static func extractMerchantMatch(
+        from lines: [CaptureLine]
+    ) -> (value: String, line: CaptureLine)? {
         let skipWords = ["订单", "支付", "金额", "合计", "实付", "电话", "地址", "收货", "备注",
                          "发票", "时间", "配送", "打包", "优惠", "红包", "退款", "客服", "号码"]
-        for line in lines.prefix(12) {
-            let s = line.trimmingCharacters(in: .whitespaces)
+        for line in lines.filter({ !$0.trimmedText.isEmpty }).prefix(12) {
+            let s = line.trimmedText
             if s.isEmpty { continue }
             if s.rangeOfCharacter(from: .decimalDigits) != nil { continue }    // 含数字跳过
             if s.contains("¥") || s.contains("￥") { continue }
             if skipWords.contains(where: { s.contains($0) }) { continue }
             let chinese = s.unicodeScalars.filter { $0.value >= 0x4E00 && $0.value <= 0x9FFF }.count
-            if chinese >= 2 && s.count <= 20 { return s }
+            if chinese >= 2 && s.count <= 20 { return (s, line) }
         }
         return nil
     }
 
-    static func guessCategoryForScreenshot(_ text: String) -> String? {
-        // 复用关键词表；外卖/餐饮场景常见词
-        let rules: [(keys: [String], name: String)] = [
-            (["外卖", "餐", "饭", "米线", "奶茶", "咖啡", "火锅", "砂锅", "炸鸡", "饮品", "食品", "吃"], "餐饮"),
-            (["打车", "地铁", "公交", "加油", "停车", "出行", "网约车", "高铁"], "交通"),
-            (["超市", "商场", "网购", "淘宝", "京东", "拼多多", "旗舰店"], "购物"),
-            (["房租", "水电", "物业", "电费", "水费", "燃气"], "居住"),
-            (["电影", "游戏", "演出", "会员", "娱乐"], "娱乐"),
-            (["医院", "药", "医", "挂号"], "医疗"),
-        ]
-        for r in rules where r.keys.contains(where: { text.contains($0) }) { return r.name }
+    private static func categoryMatch(in text: String) -> (name: String, keyword: String)? {
+        for rule in CategoryGuesser.rules {
+            if let keyword = rule.keys.first(where: { text.contains($0) }) {
+                return (rule.name, keyword)
+            }
+        }
         return nil
     }
 
-    static func extractDateFromScreenshot(_ text: String, now: Date) -> String {
-        // 找 yyyy-MM-dd / yyyy年M月d日 / MM-dd 等
+    private static func extractDateFromScreenshotDetail(
+        _ text: String,
+        now: Date
+    ) -> DateDetail {
         let patterns = ["(\\d{4})[-/年.](\\d{1,2})[-/月.](\\d{1,2})"]
         for p in patterns {
-            if let re = try? NSRegularExpression(pattern: p) {
-                let r = re.firstMatch(in: text, range: NSRange(text.startIndex..., in: text))
-                if let r, r.numberOfRanges >= 4,
-                   let yR = Range(r.range(at: 1), in: text), let mR = Range(r.range(at: 2), in: text), let dR = Range(r.range(at: 3), in: text),
-                   let y = Int(text[yR]), let m = Int(text[mR]), let d = Int(text[dR]) {
-                    var comps = DateComponents(); comps.year = y; comps.month = m; comps.day = d
-                    if let date = Calendar.current.date(from: comps) {
-                        let f = ISO8601DateFormatter(); return f.string(from: date)
-                    }
+            if let match = firstRegexMatch(text, pattern: p),
+               let y = match.group(1).flatMap(Int.init),
+               let m = match.group(2).flatMap(Int.init),
+               let d = match.group(3).flatMap(Int.init) {
+                var comps = DateComponents()
+                comps.year = y; comps.month = m; comps.day = d
+                if let date = Calendar.current.date(from: comps) {
+                    return DateDetail(
+                        value: ISO8601DateFormatter().string(from: date),
+                        rawText: match.fullText.trimmingCharacters(in: .whitespacesAndNewlines),
+                        isDefault: false
+                    )
                 }
             }
         }
-        let f = ISO8601DateFormatter(); return f.string(from: now)
+        return DateDetail(
+            value: ISO8601DateFormatter().string(from: now),
+            rawText: nil,
+            isDefault: true
+        )
     }
 
-    // 多匹配辅助
-    static func allMatches(_ text: String, pattern: String, group: Int) -> [String] {
-        guard let re = try? NSRegularExpression(pattern: pattern) else { return [] }
-        let ms = re.matches(in: text, range: NSRange(text.startIndex..., in: text))
-        return ms.compactMap { m in
-            guard m.numberOfRanges > group, let r = Range(m.range(at: group), in: text) else { return nil }
-            return String(text[r])
-        }
-    }
-
-    // MARK: - 单句 → 一笔账单
-    private func parseSingle(_ raw: String, context: LocalAIContext) -> BillInfo? {
-        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !s.isEmpty else { return nil }
-
-        guard let amount = Self.extractAmount(s) else { return nil }
-        var bill = BillInfo()
-        let type = Self.detectType(s, amount: amount)
-        bill.type = type
-        // 按类型归正符号：支出负、收入正、转账负（下游 toTransaction 取绝对值）
-        switch type {
-        case .income: bill.amount = abs(amount)
-        default:      bill.amount = -abs(amount)
-        }
-        bill.note = Self.extractNote(s)
-        bill.category = Self.guessCategory(s)
-        bill.time = Self.extractDate(s, now: context.now)
-        bill.confidence = 0.55          // 规则引擎置信度偏低，提示用户核对
-        return bill
-    }
-
-    // MARK: - 金额抽取（含中文数字 / ¥ / 元 / 块 / 毛）
-    static func extractAmount(_ s: String) -> Double? {
-        // 优先「数字 + 元/块/¥」；其次裸数字；再中文数字
-        let patterns = [
-            "(?:¥|￥)\\s*([0-9]+(?:\\.[0-9]{1,2})?)",
-            "([0-9]+(?:\\.[0-9]{1,2})?)\\s*(?:元|块钱|块|毛|rmb|RMB)",
-            "([0-9]+(?:\\.[0-9]{1,2})?)",
-        ]
-        for p in patterns {
-            if let v = firstMatch(s, pattern: p, group: 1), let d = Double(v) {
-                return -abs(d)          // 默认支出
-            }
-        }
-        // 中文数字：如「午饭二十五」「打车三十」
-        if let zh = extractChineseNumber(s) {
-            return -abs(zh)
-        }
-        return nil
-    }
-
-    // MARK: - 类型判定
-    static func detectType(_ s: String, amount: Double) -> TxType {
-        if s.contains("转账") || s.contains("转给") || s.contains("转入") { return .transfer }
-        let incomeWords = ["收到", "收入", "工资", "发的", "入账", "报销", "退款", "返现", "红包"]
-        if incomeWords.contains(where: { s.contains($0) }) { return .income }
-        return .expense
-    }
-
-    // MARK: - 备注抽取（去掉金额/时间后的主体，≤15字）
-    static func extractNote(_ s: String) -> String? {
-        var t = s
-        // 去掉金额片段、常见动词、时间词
-        let noise = ["收到", "转账", "转给", "花了", "花", "付了", "付", "买了", "买", "元", "块", "块钱", "¥", "￥", "rmb", "RMB"]
-        for n in noise { t = t.replacingOccurrences(of: n, with: " ") }
-        // 去纯数字
-        t = t.replacingOccurrences(of: "[0-9]+(\\.[0-9]{1,2})?", with: " ", options: .regularExpression)
-        t = t.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
-            .trimmingCharacters(in: .whitespaces)
-        guard !t.isEmpty else { return nil }
-        return String(t.prefix(15))
-    }
-
-    // MARK: - 分类猜测（复用一个轻量关键词表；最终由 BillInfo.mapCategory 兜底）
-    static func guessCategory(_ s: String) -> String? {
-        let rules: [(keys: [String], name: String)] = [
-            (["早饭", "午饭", "晚饭", "餐", "吃", "饭", "外卖", "咖啡", "奶茶", "饮料", "火锅"], "餐饮"),
-            (["打车", "地铁", "公交", "加油", "停车", "高铁", "机票", "车费", "网约车"], "交通"),
-            (["超市", "商场", "网购", "衣服", "鞋", "淘宝", "京东", "购物"], "购物"),
-            (["房租", "水电", "物业", "电费", "水费", "燃气"], "居住"),
-            (["电影", "游戏", "演出", "娱乐", "唱歌", "KTV"], "娱乐"),
-            (["医院", "药", "看病", "体检", "挂号"], "医疗"),
-            (["书", "学费", "培训", "课程", "教育"], "教育"),
-            (["工资", "薪"], "工资"),
-            (["奖金", "红包"], "奖金"),
-            (["理财", "利息", "分红", "基金"], "理财"),
-        ]
-        for r in rules where r.keys.contains(where: { s.contains($0) }) {
-            return r.name
-        }
-        return nil
-    }
-
-    // MARK: - 日期抽取
-    static func extractDate(_ s: String, now: Date) -> String {
-        let cal = Calendar.current
-        let dayFmt = DateFormatter(); dayFmt.dateFormat = "yyyy-MM-dd"
-        let isoFmt = ISO8601DateFormatter()
-
-        // 明确日期 yyyy-MM-dd / yyyy/MM/dd / M月d日
-        let exactPatterns = ["(\\d{4})[-/年](\\d{1,2})[-/月](\\d{1,2})"]
-        for p in exactPatterns {
-            if let re = try? NSRegularExpression(pattern: p) {
-                let r = re.firstMatch(in: s, range: NSRange(s.startIndex..., in: s))
-                if let r, r.numberOfRanges >= 4,
-                   let yR = Range(r.range(at: 1), in: s),
-                   let mR = Range(r.range(at: 2), in: s),
-                   let dR = Range(r.range(at: 3), in: s),
-                   let y = Int(s[yR]), let m = Int(s[mR]), let d = Int(s[dR]) {
-                    var comps = DateComponents()
-                    comps.year = y; comps.month = m; comps.day = d
-                    if let date = cal.date(from: comps) { return isoFmt.string(from: date) }
-                }
-            }
-        }
-
-        // 相对日
-        var base = now
-        if s.contains("昨天") { base = cal.date(byAdding: .day, value: -1, to: now) ?? now }
-        else if s.contains("前天") { base = cal.date(byAdding: .day, value: -2, to: now) ?? now }
-        else if s.contains("明天") { base = cal.date(byAdding: .day, value: 1, to: now) ?? now }
-
-        // 时段推断
-        var hour = cal.component(.hour, from: base)
-        if s.contains("早上") || s.contains("早晨") { hour = 9 }
-        else if s.contains("上午") { hour = 10 }
-        else if s.contains("中午") { hour = 12 }
-        else if s.contains("下午") { hour = 15 }
-        else if s.contains("晚") || s.contains("夜") { hour = 19 }
-
-        var comps = cal.dateComponents([.year, .month, .day], from: base)
-        comps.hour = hour
-        comps.minute = 0
-        comps.second = 0
-        if let date = cal.date(from: comps) { return isoFmt.string(from: date) }
-        return isoFmt.string(from: now)
-    }
-
-    // MARK: - 中文数字解析（0–9999 + 小数「点」）
-    static func extractChineseNumber(_ s: String) -> Double? {
-        let digits: [Character: Int] = ["零": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4,
-                                        "五": 5, "六": 6, "七": 7, "八": 8, "九": 9]
-        let units: [Character: Int] = ["十": 10, "百": 100, "千": 1000]
-        // 截取含中文数字的最长片段
-        let chars = Array(s)
-        var current = 0, section = 0, result = 0, seen = false
-        var decimal: Double? = nil
-        var afterPoint = false
-        var pointValue = 0.0, pointScale = 0.1
-
-        for ch in chars {
-            if ch == "点" { afterPoint = true; continue }
-            if afterPoint {
-                if let d = digits[ch] { pointValue += Double(d) * pointScale; pointScale /= 10; seen = true }
-                continue
-            }
-            if let d = digits[ch] {
-                current = d; seen = true
-            } else if let u = units[ch] {
-                seen = true
-                if current == 0 { current = 1 }
-                section += current * u
-                current = 0
-            } else if ch == "万" {
-                result += (section + current) * 10000
-                section = 0; current = 0
-            } else {
-                // 遇非数字字符：刷新累计
-                if seen { section += current; current = 0 }
-            }
-        }
-        if !seen { return nil }
-        section += current
-        result += section
-        var total = Double(result)
-        if pointValue > 0 { total += pointValue; decimal = pointValue }
-        _ = decimal
-        return total > 0 ? total : nil
-    }
-
-    // MARK: - 多笔拆分
-    static func splitSegments(_ text: String) -> [String] {
-        // 先按强分隔切
-        let hardSeps = CharacterSet(charactersIn: "，,。；;\n")
-        let parts = text.components(separatedBy: hardSeps)
-        // 再按连接词切（然后 / 还有 / 另外 / 以及）
-        let connectors = ["然后", "还有", "另外", "以及"]
-        var result: [String] = []
-        for p in parts {
-            var sub = [p]
-            for c in connectors {
-                sub = sub.flatMap { $0.components(separatedBy: c) }
-            }
-            result.append(contentsOf: sub)
-        }
-        return result
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-    }
-
-    // MARK: - Vision OCR（与旧实现一致，抽出复用）
-    static func ocr(image: UIImage) async throws -> String {
+    private static func recognizeLines(image: UIImage) async throws -> [CaptureLine] {
         guard let cg = image.cgImage else { throw AIError.invalidImage }
-        return try await withCheckedThrowingContinuation { cont in
-            // 只允许 resume 一次，避免 double-resume 崩溃
-            let resumed = OSAllocatedUnfairLock(initialState: false)
-            @Sendable func finish(_ result: Result<String, Error>) {
-                let first = resumed.withLock { r -> Bool in
-                    if r { return false }
-                    r = true
-                    return true
+        let cancellation = VisionOCRCancellation()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<[CaptureLine], Error>) in
+                // 只允许 resume 一次，避免 double-resume 崩溃
+                let resumed = OSAllocatedUnfairLock(initialState: false)
+                @Sendable func finish(_ result: Result<[CaptureLine], Error>) {
+                    let first = resumed.withLock { r -> Bool in
+                        if r { return false }
+                        r = true
+                        return true
+                    }
+                    guard first else { return }
+                    cont.resume(with: result)
                 }
-                guard first else { return }
-                cont.resume(with: result)
+                let req = VNRecognizeTextRequest { request, error in
+                    if let error { finish(.failure(error)); return }
+                    let obs = request.results as? [VNRecognizedTextObservation] ?? []
+                    var lines: [CaptureLine] = []
+                    for observation in obs {
+                        guard let candidate = observation.topCandidates(1).first else { continue }
+                        lines.append(CaptureLine(
+                            rawText: candidate.string,
+                            lineNumber: lines.count + 1,
+                            region: observation.boundingBox
+                        ))
+                    }
+                    finish(.success(lines))
+                }
+                req.recognitionLanguages = ["zh-Hans", "en-US"]
+                req.recognitionLevel = .accurate
+                if cancellation.attach(req) {
+                    finish(.failure(CancellationError()))
+                    return
+                }
+                let handler = VNImageRequestHandler(cgImage: cg, options: [:])
+                Task.detached(priority: .userInitiated) {
+                    do { try handler.perform([req]) }
+                    catch { finish(.failure(error)) }
+                }
             }
-            let req = VNRecognizeTextRequest { request, error in
-                if let error { finish(.failure(error)); return }
-                let obs = request.results as? [VNRecognizedTextObservation] ?? []
-                let lines = obs.compactMap { $0.topCandidates(1).first?.string }
-                finish(.success(lines.joined(separator: "\n")))
-            }
-            req.recognitionLanguages = ["zh-Hans", "en-US"]
-            req.recognitionLevel = .accurate
-            let handler = VNImageRequestHandler(cgImage: cg, options: [:])
-            DispatchQueue.global(qos: .userInitiated).async {
-                do { try handler.perform([req]) }
-                catch { finish(.failure(error)) }
+        } onCancel: {
+            cancellation.cancel()
+        }
+    }
+
+    private static func locateLine(
+        in lines: [CaptureLine],
+        containingAll needles: [String]
+    ) -> CaptureLine? {
+        let nonEmptyNeedles = needles.filter { !$0.isEmpty }
+        guard !nonEmptyNeedles.isEmpty else { return nil }
+        return lines.first { line in
+            nonEmptyNeedles.allSatisfy { line.trimmedText.contains($0) }
+        }
+    }
+
+    private static func locateLine(
+        in lines: [CaptureLine],
+        containingAny needles: [String]
+    ) -> CaptureLine? {
+        let nonEmptyNeedles = needles.filter { !$0.isEmpty }
+        for needle in nonEmptyNeedles {
+            if let match = lines.first(where: { $0.trimmedText.contains(needle) }) {
+                return match
             }
         }
+        return nil
     }
 
     // MARK: - 正则辅助
-    static func firstMatch(_ text: String, pattern: String, group: Int) -> String? {
+
+    private static func firstRegexMatch(_ text: String, pattern: String) -> RegexMatch? {
         guard let re = try? NSRegularExpression(pattern: pattern) else { return nil }
-        let r = re.firstMatch(in: text, range: NSRange(text.startIndex..., in: text))
-        guard let r, r.numberOfRanges > group,
-              let range = Range(r.range(at: group), in: text) else { return nil }
-        return String(text[range])
+        let ns = text as NSString
+        guard let match = re.firstMatch(
+            in: text,
+            range: NSRange(location: 0, length: ns.length)
+        ) else {
+            return nil
+        }
+        return regexMatch(match, in: ns)
+    }
+
+    private static func allRegexMatches(_ text: String, pattern: String) -> [RegexMatch] {
+        guard let re = try? NSRegularExpression(pattern: pattern) else { return [] }
+        let ns = text as NSString
+        let matches = re.matches(in: text, range: NSRange(location: 0, length: ns.length))
+        return matches.compactMap { regexMatch($0, in: ns) }
+    }
+
+    private static func regexMatch(_ match: NSTextCheckingResult, in text: NSString) -> RegexMatch? {
+        guard match.numberOfRanges > 0 else { return nil }
+        let fullRange = match.range(at: 0)
+        guard fullRange.location != NSNotFound,
+              NSMaxRange(fullRange) <= text.length else {
+            return nil
+        }
+        var groups: [String] = []
+        if match.numberOfRanges > 1 {
+            for index in 1..<match.numberOfRanges {
+                let range = match.range(at: index)
+                if range.location != NSNotFound,
+                   NSMaxRange(range) <= text.length {
+                    groups.append(text.substring(with: range))
+                } else {
+                    groups.append("")
+                }
+            }
+        }
+        return RegexMatch(
+            fullText: text.substring(with: fullRange),
+            groupTexts: groups
+        )
+    }
+}
+
+private final class VisionOCRCancellation: @unchecked Sendable {
+    private let lock = NSLock()
+    private var request: VNRecognizeTextRequest?
+    private var cancelled = false
+
+    func attach(_ request: VNRecognizeTextRequest) -> Bool {
+        lock.lock()
+        if cancelled {
+            lock.unlock()
+            request.cancel()
+            return true
+        }
+        self.request = request
+        lock.unlock()
+        return false
+    }
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        let request = self.request
+        lock.unlock()
+        request?.cancel()
     }
 }
