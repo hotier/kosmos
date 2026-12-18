@@ -8,8 +8,6 @@ struct SearchView: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var query = ""
-    @State private var editingTx: Transaction?
-    @FocusState private var focused: Bool
 
     private var results: [Transaction] {
         let list = query.trimmingCharacters(in: .whitespaces).isEmpty
@@ -19,7 +17,7 @@ struct SearchView: View {
     }
 
     private var dayGroups: [(day: String, items: [Transaction])] {
-        Dictionary(grouping: results) { $0.date }
+        Dictionary(grouping: results) { AppDate.dayPart($0.date) }
             .map { (day: $0.key, items: $0.value.sorted { $0.createdAt > $1.createdAt }) }
             .sorted { $0.day > $1.day }
     }
@@ -27,12 +25,17 @@ struct SearchView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                searchBar
                 if results.isEmpty {
-                    EmptyStateView(
-                        icon: "magnifyingglass",
-                        title: query.isEmpty ? "开始输入以搜索" : "没有匹配的记录",
-                        message: query.isEmpty ? "可按备注、分类、金额搜索" : "换个关键词试试"
+                    ContentUnavailableView(
+                        query.trimmingCharacters(in: .whitespaces).isEmpty
+                            ? "当前账本还没有记录"
+                            : "没有匹配的记录",
+                        systemImage: "magnifyingglass",
+                        description: Text(
+                            query.trimmingCharacters(in: .whitespaces).isEmpty
+                                ? "记一笔后即可按备注、分类或金额搜索"
+                                : "换个关键词试试"
+                        )
                     )
                     .frame(maxHeight: .infinity)
                 } else {
@@ -40,14 +43,16 @@ struct SearchView: View {
                         ForEach(dayGroups, id: \.day) { group in
                             Section {
                                 ForEach(group.items) { tx in
-                                    TransactionRow(
-                                        tx: tx,
-                                        category: store.category(tx.categoryId),
-                                        account: store.account(tx.accountId),
-                                        toAccount: store.account(tx.toAccountId)
-                                    )
-                                    .contentShape(Rectangle())
-                                    .onTapGesture { editingTx = tx }
+                                    NavigationLink {
+                                        TransactionDetailView(tx: tx, showsDismissButton: false)
+                                    } label: {
+                                        TransactionRow(
+                                            tx: tx,
+                                            category: store.category(tx.categoryId),
+                                            account: store.account(tx.accountId),
+                                            toAccount: store.account(tx.toAccountId)
+                                        )
+                                    }
                                     .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                                         Button(role: .destructive) {
                                             store.delete(tx.id)
@@ -65,8 +70,14 @@ struct SearchView: View {
                     .listStyle(.insetGrouped)
                 }
             }
+            .persistenceStatusBanner()
             .navigationTitle("搜索")
             .navigationBarTitleDisplayMode(.inline)
+            .searchable(
+                text: $query,
+                placement: .navigationBarDrawer(displayMode: .always),
+                prompt: "搜索备注、分类、金额"
+            )
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button {
@@ -78,45 +89,11 @@ struct SearchView: View {
                     .accessibilityLabel("关闭")
                 }
             }
-            .sheet(item: $editingTx) { tx in
-                AddView(editing: tx)
-            }
-            .onAppear { focused = true }
         }
-    }
-
-    private var searchBar: some View {
-        HStack(spacing: Theme.Spacing.s) {
-            Image(systemName: "magnifyingglass")
-                .foregroundStyle(.secondary)
-            TextField("搜索备注、分类、金额", text: $query)
-                .focused($focused)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .submitLabel(.search)
-            if !query.isEmpty {
-                Button {
-                    query = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(.tertiary)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("清除搜索")
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .background(GlassCapsuleShape())
-        .clipShape(Capsule(style: .continuous))
-        .padding(.horizontal, Theme.Spacing.m)
-        .padding(.vertical, Theme.Spacing.s)
     }
 
     private func dayLabel(_ day: String) -> String {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd"
-        guard let date = formatter.date(from: day) else { return day }
+        guard let date = AppDate.parseDay(day) else { return day }
         let out = DateFormatter()
         out.locale = Locale(identifier: "zh_CN")
         out.dateFormat = "M月d日 EEEE"

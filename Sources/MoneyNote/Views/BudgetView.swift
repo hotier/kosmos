@@ -14,9 +14,7 @@ struct BudgetView: View {
 
     init() {
         _selectedMonth = State(initialValue: {
-            let formatter = DateFormatter()
-            formatter.dateFormat = "yyyy-MM"
-            return formatter.string(from: Date())
+            return AppDate.monthString(Date())
         }())
     }
 
@@ -44,7 +42,7 @@ struct BudgetView: View {
 
     private var remainingCents: Int { budgetTotalCents - spentCents }
 
-    private var progressTint: Color { isOverspent ? Theme.expense : Theme.accent }
+    private var progressTint: Color { isOverspent ? Theme.danger : Theme.accent }
 
     /// 进度百分比文本。
     private var progressPercentText: String { "\(Int((progress * 100).rounded()))%" }
@@ -76,34 +74,32 @@ struct BudgetView: View {
             .navigationTitle("预算")
             .navigationBarTitleDisplayMode(.large)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    HStack(spacing: 12) {
-                        GlassMenuButton(items: monthMenuItems, showsBackground: false) {
-                            label_monthButton
-                        }
-                        .accessibilityLabel("切换月份，当前 \(MonthFormatter.display(selectedMonth))")
-
-                        Button {
-                            presentTotalEditor()
-                        } label: {
-                            Image(systemName: "target")
-                                .font(.body)
-                                .frame(width: 44, height: 44)
-                                .contentShape(Rectangle())
-                        }
-                        .accessibilityLabel(hasBudget ? "修改月度总预算" : "设置月度总预算")
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    GlassMenuButton(items: monthMenuItems, showsBackground: false) {
+                        label_monthButton
                     }
+                    .accessibilityLabel("切换月份，当前 \(MonthFormatter.display(selectedMonth))")
+
+                    Button {
+                        presentTotalEditor()
+                    } label: {
+                        Image(systemName: "target")
+                            .font(.body)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel(hasBudget ? "修改月度总预算" : "设置月度总预算")
                 }
             }
             .sheet(isPresented: $showingTotalEditor) {
                 totalBudgetEditor
-                    .presentationDetents([.height(240)])
-                    .presentationSizing(.fitted)
+                    .presentationDetents([.medium])
+                    .presentationDragIndicator(.visible)
             }
             .sheet(item: $categoryEditing) { category in
                 categoryBudgetEditor(for: category)
-                    .presentationDetents([.height(240)])
-                    .presentationSizing(.fitted)
+                    .presentationDetents([.medium])
+                    .presentationDragIndicator(.visible)
             }
         }
     }
@@ -138,7 +134,7 @@ struct BudgetView: View {
     @ViewBuilder
     private var budgetCard: some View {
         if hasBudget {
-            ContentCard(radius: 20, padding: 20) {
+            ContentCard {
                 VStack(spacing: 16) {
                     progressRing
 
@@ -146,7 +142,7 @@ struct BudgetView: View {
                         statColumn(
                             title: "已用",
                             value: spentCents,
-                            color: isOverspent ? Theme.expense : .primary
+                            color: isOverspent ? Theme.danger : .primary
                         )
                         Divider().frame(height: 32)
                         statColumn(title: "预算", value: budgetTotalCents, color: .secondary)
@@ -154,7 +150,7 @@ struct BudgetView: View {
                         statColumn(
                             title: isOverspent ? "超支" : "剩余",
                             value: abs(remainingCents),
-                            color: isOverspent ? Theme.expense : Theme.accent
+                            color: isOverspent ? Theme.danger : Theme.accent
                         )
                     }
 
@@ -170,7 +166,7 @@ struct BudgetView: View {
                 }
             }
         } else {
-            ContentCard(radius: 20, padding: 24) {
+            ContentCard {
                 VStack(spacing: 12) {
                     Image(systemName: "target")
                         .font(.system(size: 40))
@@ -201,7 +197,10 @@ struct BudgetView: View {
     private var progressRing: some View {
         ZStack {
             Circle()
-                .stroke(Theme.expense.opacity(0.12), lineWidth: 18)
+                .stroke(
+                    (isOverspent ? Theme.danger : Theme.expense).opacity(0.12),
+                    lineWidth: 18
+                )
 
             Circle()
                 .trim(from: 0, to: min(progress, 1.0))
@@ -250,10 +249,12 @@ struct BudgetView: View {
                     .foregroundStyle(.secondary)
             } else {
                 ForEach(expenseCategories) { category in
-                    categoryRow(category)
-                        .contentShape(Rectangle())
-                        .onTapGesture { presentCategoryEditor(category) }
-                        .accessibilityAddTraits(.isButton)
+                    Button {
+                        presentCategoryEditor(category)
+                    } label: {
+                        categoryRow(category)
+                    }
+                    .buttonStyle(.plain)
                 }
             }
         } header: {
@@ -269,7 +270,8 @@ struct BudgetView: View {
         let hasLimit = (limit ?? 0) > 0
         let over = hasLimit && spent > (limit ?? 0)
         let ratio: Double = hasLimit ? min(1.0, Double(spent) / Double(limit ?? 1)) : 0
-        let tint: Color = over ? Theme.expense : Theme.categoryColor(category.id)
+        let tint: Color = over ? Theme.danger : Theme.categoryColor(category.id)
+        let percentText = "\(Int((Double(spent) / Double(limit ?? 1) * 100).rounded()))%"
 
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {
@@ -289,7 +291,7 @@ struct BudgetView: View {
 
                 Text("¥\(Money.grouped(spent))")
                     .font(.body.weight(.medium))
-                    .foregroundStyle(over ? Theme.expense : .primary)
+                    .foregroundStyle(over ? Theme.danger : .primary)
                     .monospacedDigit()
 
                 Image(systemName: "chevron.right")
@@ -306,9 +308,9 @@ struct BudgetView: View {
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
                     Spacer()
-                    Text("\(Int((Double(spent) / Double(limit ?? 1) * 100).rounded()))%")
+                    Text(over ? "超支 \(percentText)" : percentText)
                         .font(.caption.weight(.medium))
-                        .foregroundStyle(over ? Theme.expense : Theme.accent)
+                        .foregroundStyle(over ? Theme.danger : Theme.accent)
                         .monospacedDigit()
                 }
             } else {
@@ -318,6 +320,8 @@ struct BudgetView: View {
             }
         }
         .padding(.vertical, 4)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityLabel(categoryAccessibilityLabel(
             name: category.name,
@@ -378,7 +382,12 @@ struct BudgetView: View {
                 } header: {
                     Text("月度总预算")
                 } footer: {
-                    Text("为\(MonthFormatter.display(selectedMonth))设定总预算，超支时进度环会变红。")
+                    if let totalInputError {
+                        Label(totalInputError, systemImage: "exclamationmark.circle.fill")
+                            .foregroundStyle(Theme.danger)
+                    } else {
+                        Text("为\(MonthFormatter.display(selectedMonth))设定总预算，超支时进度环会变红。")
+                    }
                 }
             }
             .navigationTitle("设置总预算")
@@ -415,8 +424,13 @@ struct BudgetView: View {
                 } header: {
                     Text("\(category.name) 预算")
                 } footer: {
-                    let spent = store.categoryExpense(categoryId: category.id, month: selectedMonth)
-                    Text("为\(MonthFormatter.display(selectedMonth))的「\(category.name)」设定预算，本月已支出 ¥\(Money.grouped(spent))。填 0 或清空即取消该分类预算。")
+                    if let categoryInputError {
+                        Label(categoryInputError, systemImage: "exclamationmark.circle.fill")
+                            .foregroundStyle(Theme.danger)
+                    } else {
+                        let spent = store.categoryExpense(categoryId: category.id, month: selectedMonth)
+                        Text("为\(MonthFormatter.display(selectedMonth))的「\(category.name)」设定预算，本月已支出 ¥\(Money.grouped(spent))。填 0 或清空即取消该分类预算。")
+                    }
                 }
             }
             .navigationTitle(category.name)
@@ -428,6 +442,7 @@ struct BudgetView: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") { saveCategoryBudget(category) }
+                        .disabled(parsedCategoryInput == nil)
                         .accessibilityLabel("保存分类预算")
                 }
             }
@@ -436,11 +451,32 @@ struct BudgetView: View {
 
     // MARK: - Actions
 
-    /// 输入文本解析为分；无效返回 nil。
+    /// 输入文本按记账金额规则精确解析为分；负数或格式无效返回 nil。
     private func parseCents(_ text: String) -> Int? {
-        let trimmed = text.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty, let yuan = Double(trimmed), yuan >= 0 else { return nil }
-        return Int((yuan * 100).rounded())
+        guard case .success(let parsed) = EntryAmountParser.parse(text),
+              !parsed.isNegative else {
+            return nil
+        }
+        return parsed.magnitudeCents
+    }
+
+    private var totalInputError: String? {
+        guard !totalInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return nil
+        }
+        return parseCents(totalInput) == nil ? "请输入非负金额，最多保留两位小数。" : nil
+    }
+
+    private var parsedCategoryInput: Int? {
+        let trimmed = categoryInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return 0 }
+        return parseCents(trimmed)
+    }
+
+    private var categoryInputError: String? {
+        let trimmed = categoryInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, parseCents(trimmed) == nil else { return nil }
+        return "请输入非负金额，最多保留两位小数，或留空清除预算。"
     }
 
     private func presentTotalEditor() {
@@ -470,9 +506,7 @@ struct BudgetView: View {
     }
 
     private func saveCategoryBudget(_ category: Category) {
-        let trimmed = categoryInput.trimmingCharacters(in: .whitespaces)
-        // 空输入视为清除（cents = 0）。
-        let cents = trimmed.isEmpty ? 0 : (parseCents(trimmed) ?? 0)
+        guard let cents = parsedCategoryInput else { return }
         store.setCategoryBudget(categoryId: category.id, cents: cents, month: selectedMonth)
         categoryEditing = nil
     }

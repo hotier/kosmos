@@ -1,123 +1,116 @@
 import SwiftUI
 
-// MARK: - 月历卡
-/// 参考图2顶部：当月标题 + 7 列日期网格（有记账的日子带浅色圆点，今天标"今"）
-/// + 底部三栏统计（记录天数 / 总记录 / 连续天数）。
-/// 数据全部来自 Store：recordedDays(month:)、totalRecordDays、totalRecordCount、consecutiveDays()。
+// MARK: - 月历卡（热力图式）
+/// 参考：侧边抽屉顶部 —— 英文月份标题 + 7 列热力图网格（无日期数字，方格按当日记账笔数深浅着色）+ 底部三栏统计。
+/// 数据来自 Store：calendarStats(month:)。
 struct CalendarCard: View {
     @Environment(Store.self) private var store
 
     var body: some View {
-        ContentCard(radius: Theme.Radius.card, padding: 16) {
-            VStack(alignment: .leading, spacing: Theme.Spacing.m) {
-                header
-                weekdayRow
-                dayGrid
-                Divider()
-                statsBar
+        let snapshot = makeSnapshot()
+        ContentCard(padding: 12) {
+            VStack(alignment: .leading, spacing: 12) {
+                header(snapshot)
+                dayGrid(snapshot)
+                SubtleDivider()
+                statsBar(snapshot)
             }
         }
         .accessibilityElement(children: .contain)
     }
 
-    // MARK: 顶部标题
-    private var header: some View {
-        HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.s) {
-            Image(systemName: "calendar")
-                .font(.title3.weight(.semibold))
-                .foregroundStyle(Theme.accent)
-            Text(monthTitle)
+    // MARK: 顶部标题 + 本月标记
+    private func header(_ snapshot: CalendarSnapshot) -> some View {
+        HStack(alignment: .center, spacing: Theme.Spacing.s) {
+            Text(snapshot.monthTitle)
                 .font(.title3.weight(.bold))
                 .foregroundStyle(.primary)
             Spacer(minLength: 0)
-            Text("记账日历")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            Text("本月")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(Theme.accent)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(Theme.accent.opacity(0.12), in: Capsule())
+                .accessibilityLabel("当前显示本月")
         }
     }
 
-    // MARK: 星期表头
-    private var weekdayRow: some View {
-        HStack(spacing: 0) {
-            ForEach(weekdaySymbols, id: \.self) { symbol in
-                Text(symbol)
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity)
+    // MARK: 热力图网格（7 列，无数字，按笔数深浅）
+    private func dayGrid(_ snapshot: CalendarSnapshot) -> some View {
+        let blankCount = leadingBlankCount(for: snapshot.month)
+        let dayCount = daysInCurrentMonth(for: snapshot.month)
+        return LazyVGrid(columns: columns, spacing: 4) {
+            ForEach(0..<blankCount, id: \.self) { _ in
+                RoundedRectangle(cornerRadius: cellCornerRadius, style: .continuous)
+                    .fill(.clear)
+                    .frame(height: cellSize)
+            }
+            ForEach(1...dayCount, id: \.self) { day in
+                dayHeatCell(day, snapshot: snapshot)
             }
         }
-    }
-
-    // MARK: 日期网格
-    private var dayGrid: some View {
-        LazyVGrid(columns: columns, spacing: 6) {
-            ForEach(0..<leadingBlankCount, id: \.self) { _ in
-                Color.clear.frame(height: cellSize)
-            }
-            ForEach(1...daysInCurrentMonth, id: \.self) { day in
-                dayCell(day)
-            }
-        }
-    }
-
-    private func dayCell(_ day: Int) -> some View {
-        let hasRecord = recordedDays.contains(day)
-        let isToday = day == todayDay
-        return ZStack {
-            if hasRecord {
-                Circle()
-                    .fill(Theme.accent.opacity(0.16))
-            }
-            if isToday {
-                Circle()
-                    .strokeBorder(Theme.accent, lineWidth: 1.5)
-            }
-            Text("\(day)")
-                .font(.callout.weight(isToday ? .bold : .regular))
-                .foregroundStyle(isToday ? Theme.accent : (hasRecord ? .primary : .secondary))
-        }
-        .frame(width: cellSize, height: cellSize)
         .frame(maxWidth: .infinity)
-        .overlay(alignment: .bottom) {
-            if hasRecord {
-                Circle()
-                    .fill(Theme.accent)
-                    .frame(width: 4, height: 4)
-                    .offset(y: 2)
-            }
-        }
-        .accessibilityLabel(accessibilityLabel(for: day, hasRecord: hasRecord, isToday: isToday))
     }
 
-    private func accessibilityLabel(for day: Int, hasRecord: Bool, isToday: Bool) -> String {
+    private func dayHeatCell(_ day: Int, snapshot: CalendarSnapshot) -> some View {
+        let count = snapshot.counts[day] ?? 0
+        let isToday = day == snapshot.todayDay
+        return RoundedRectangle(cornerRadius: cellCornerRadius, style: .continuous)
+            .fill(heatColor(count: count, maxCount: snapshot.maxCount))
+            .frame(height: cellSize)
+            .overlay(
+                RoundedRectangle(cornerRadius: cellCornerRadius, style: .continuous)
+                    .strokeBorder(isToday ? Theme.accent : .clear, lineWidth: 1.5)
+            )
+            .accessibilityLabel(
+                accessibilityLabel(
+                    for: day,
+                    count: count,
+                    isToday: isToday,
+                    monthNumber: snapshot.monthNumber
+                )
+            )
+    }
+
+    /// 0 笔 = 浅灰底；1 笔起按笔数分档加深（accent 透明度梯度）
+    private func heatColor(count: Int, maxCount: Int) -> Color {
+        if count <= 0 { return Color(.secondarySystemFill) }
+        let ratio = min(1.0, Double(count) / Double(maxCount))
+        // 低保底 0.25，最高 1.0
+        let opacity = 0.25 + 0.75 * ratio
+        return Theme.accent.opacity(opacity)
+    }
+
+    private func accessibilityLabel(
+        for day: Int,
+        count: Int,
+        isToday: Bool,
+        monthNumber: Int
+    ) -> String {
         var parts = ["\(monthNumber)月\(day)日"]
         if isToday { parts.append("今天") }
-        if hasRecord { parts.append("有记账") }
+        parts.append(count > 0 ? "记账 \(count) 笔" : "无记账")
         return parts.joined(separator: "，")
     }
 
     // MARK: 底部三栏统计
-    private var statsBar: some View {
+    private func statsBar(_ snapshot: CalendarSnapshot) -> some View {
         HStack(spacing: 0) {
-            statItem(title: "记录天数", value: "\(store.totalRecordDays)", unit: "天")
+            statItem(title: "累计天数", value: "\(snapshot.totalRecordDays)")
             statDivider
-            statItem(title: "总记录", value: "\(store.totalRecordCount)", unit: "笔")
+            statItem(title: "累计笔数", value: "\(snapshot.totalRecordCount)")
             statDivider
-            statItem(title: "连续天数", value: "\(store.consecutiveDays())", unit: "天")
+            statItem(title: "连续天数", value: "\(snapshot.consecutiveDays)")
         }
     }
 
-    private func statItem(title: String, value: String, unit: String) -> some View {
-        VStack(spacing: 4) {
-            HStack(alignment: .firstTextBaseline, spacing: 2) {
-                Text(value)
-                    .font(.title3.weight(.bold))
-                    .foregroundStyle(Theme.accent)
-                    .monospacedDigit()
-                Text(unit)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            }
+    private func statItem(title: String, value: String) -> some View {
+        VStack(spacing: 2) {
+            Text(value)
+                .font(.headline.weight(.bold))
+                .foregroundStyle(.primary)
+                .monospacedDigit()
             Text(title)
                 .font(.caption2)
                 .foregroundStyle(.secondary)
@@ -129,25 +122,45 @@ struct CalendarCard: View {
     private var statDivider: some View {
         Rectangle()
             .fill(Color.secondary.opacity(0.15))
-            .frame(width: 1, height: 28)
+            .frame(width: 1, height: 24)
     }
 
-    // MARK: - 派生数据（body 外计算）
-    private var currentMonth: String { store.currentMonth() }
-
-    private var monthTitle: String { MonthFormatter.display(currentMonth) }
-
-    private var monthNumber: Int {
-        Int(currentMonth.split(separator: "-").last ?? "") ?? 1
+    // MARK: - 派生数据
+    private func makeSnapshot() -> CalendarSnapshot {
+        let now = Date()
+        let month = AppDate.monthString(now)
+        let stats = store.calendarStats(month: month, now: now)
+        let parts = month.split(separator: "-")
+        let monthNumber: Int
+        let monthTitle: String
+        if parts.count == 2, let parsedMonth = Int(parts[1]) {
+            monthNumber = parsedMonth
+            monthTitle = "\(parts[0])年\(parsedMonth)月"
+        } else {
+            monthNumber = 0
+            monthTitle = month
+        }
+        return CalendarSnapshot(
+            month: month,
+            monthNumber: monthNumber,
+            monthTitle: monthTitle,
+            counts: stats.dailyCounts,
+            maxCount: max(1, stats.dailyCounts.values.max() ?? 1),
+            todayDay: todayDay(in: month, now: now),
+            totalRecordDays: stats.totalRecordDays,
+            totalRecordCount: stats.totalRecordCount,
+            consecutiveDays: stats.consecutiveDays
+        )
     }
-
-    private var recordedDays: Set<Int> { store.recordedDays(month: currentMonth) }
 
     private var columns: [GridItem] {
-        Array(repeating: GridItem(.flexible(), spacing: 0), count: 7)
+        Array(repeating: GridItem(.fixed(cellSize), spacing: 4), count: 7)
     }
 
-    private var cellSize: CGFloat { 34 }
+    /// 方格尺寸；固定列宽与高度一致，保持正方形。
+    private var cellSize: CGFloat { 22 }
+
+    private var cellCornerRadius: CGFloat { 5 }
 
     private var calendar: Calendar {
         var cal = Calendar(identifier: .gregorian)
@@ -155,36 +168,36 @@ struct CalendarCard: View {
         return cal
     }
 
-    private var monthDate: Date {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM"
-        return formatter.date(from: currentMonth) ?? Date()
+    private func monthDate(for month: String) -> Date {
+        AppDate.parseMonth(month) ?? Date()
     }
 
-    private var daysInCurrentMonth: Int {
-        calendar.range(of: .day, in: .month, for: monthDate)?.count ?? 30
+    private func daysInCurrentMonth(for month: String) -> Int {
+        calendar.range(of: .day, in: .month, for: monthDate(for: month))?.count ?? 30
     }
 
     /// 当月第一天是周几（周日=1），前面需要留的空格数。
-    private var leadingBlankCount: Int {
-        let weekday = calendar.component(.weekday, from: monthDate)
+    private func leadingBlankCount(for month: String) -> Int {
+        let weekday = calendar.component(.weekday, from: monthDate(for: month))
         return (weekday - calendar.firstWeekday + 7) % 7
     }
 
-    private var todayDay: Int {
-        guard store.monthKey(todayString) == currentMonth else { return -1 }
-        return calendar.component(.day, from: Date())
+    private func todayDay(in month: String, now: Date) -> Int {
+        guard AppDate.monthString(now) == month else { return -1 }
+        return calendar.component(.day, from: now)
     }
+}
 
-    private var todayString: String {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd"
-        return formatter.string(from: Date())
-    }
-
-    private var weekdaySymbols: [String] {
-        ["日", "一", "二", "三", "四", "五", "六"]
-    }
+private struct CalendarSnapshot {
+    let month: String
+    let monthNumber: Int
+    let monthTitle: String
+    let counts: [Int: Int]
+    let maxCount: Int
+    let todayDay: Int
+    let totalRecordDays: Int
+    let totalRecordCount: Int
+    let consecutiveDays: Int
 }
 
 #Preview {

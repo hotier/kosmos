@@ -213,8 +213,6 @@ private struct RecurringRuleEditor: View {
     }
 
     private func save() {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd"
         let rule = RecurringRule(
             bookId: store.currentBookId,
             amountCents: parsedCents,
@@ -225,7 +223,7 @@ private struct RecurringRuleEditor: View {
             note: note.trimmingCharacters(in: .whitespaces).isEmpty ? nil : note,
             tags: [],
             frequency: frequency,
-            startDate: formatter.string(from: startDate),
+            startDate: AppDate.dayString(startDate),
             enabled: enabled,
             lastGeneratedMonth: nil
         )

@@ -9,6 +9,16 @@ struct CategoryManageView: View {
     @State private var newName = ""
     @State private var newType: TxType = .expense
     @State private var newIcon = "tag.fill"
+    @State private var pendingDelete: Category?
+
+    private var deleteConfirmationPresented: Binding<Bool> {
+        Binding(
+            get: { pendingDelete != nil },
+            set: { isPresented in
+                if !isPresented { pendingDelete = nil }
+            }
+        )
+    }
 
     /// 常用可选图标。
     private let iconChoices = [
@@ -44,10 +54,16 @@ struct CategoryManageView: View {
                             }
                         }
                         .frame(minHeight: 44)
-                    }
-                    .onDelete { indexSet in
-                        let ids = indexSet.map { group.items[$0].id }
-                        for id in ids { store.deleteCategory(id) }
+                        .contentShape(Rectangle())
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            if !category.builtin {
+                                Button(role: .destructive) {
+                                    pendingDelete = category
+                                } label: {
+                                    Label("删除", systemImage: "trash")
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -64,9 +80,27 @@ struct CategoryManageView: View {
                     showAddSheet = true
                 } label: {
                     Image(systemName: "plus")
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .accessibilityLabel("新建分类")
             }
+        }
+        .confirmationDialog(
+            "删除分类？",
+            isPresented: deleteConfirmationPresented,
+            titleVisibility: .visible,
+            presenting: pendingDelete
+        ) { category in
+            Button("删除", role: .destructive) {
+                pendingDelete = nil
+                store.deleteCategory(category.id)
+            }
+            Button("取消", role: .cancel) {
+                pendingDelete = nil
+            }
+        } message: { category in
+            Text("删除「\(category.name)」后，使用该分类的流水会归入对应类型的默认分类（如「其他」或「其他收入」）。此操作不可撤销。")
         }
         .sheet(isPresented: $showAddSheet) { addSheet }
     }
@@ -110,24 +144,24 @@ struct CategoryManageView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button {
+                    Button("取消") {
                         showAddSheet = false
-                    } label: {
-                        Image(systemName: "xmark").font(.body.weight(.semibold))
                     }
-                    .accessibilityLabel("关闭")
+                    .frame(minHeight: 44)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") { save() }
-                        .disabled(newName.trimmingCharacters(in: .whitespaces).isEmpty)
+                    Button("确认") { save() }
+                        .disabled(newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .frame(minHeight: 44)
                 }
             }
-            .presentationDetents([.medium, .large])
         }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
     }
 
     private func save() {
-        let name = newName.trimmingCharacters(in: .whitespaces)
+        let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return }
         let category = Category(
             id: "custom_\(UUID().uuidString.prefix(8))",

@@ -6,11 +6,20 @@ import UniformTypeIdentifiers
 struct DataManageView: View {
     @Environment(Store.self) private var store
 
-    @State private var exportURL: URL?
+    @State private var exportDocument: CSVExportDocument?
+    @State private var showExporter = false
     @State private var showWipeAlert = false
     @State private var showImporter = false
-    @State private var importResult: ImportResult?
-    @State private var showImportAlert = false
+    @State private var operationAlert: OperationAlert?
+
+    private var operationAlertPresented: Binding<Bool> {
+        Binding(
+            get: { operationAlert != nil },
+            set: { isPresented in
+                if !isPresented { operationAlert = nil }
+            }
+        )
+    }
 
     var body: some View {
         Form {
@@ -21,11 +30,6 @@ struct DataManageView: View {
                         .foregroundStyle(.secondary)
                 }
 
-                if let url = exportURL {
-                    ShareLink(item: url) {
-                        Label("分享 CSV 文件", systemImage: "square.and.arrow.up")
-                    }
-                }
                 Button {
                     generateExport()
                 } label: {
@@ -48,7 +52,13 @@ struct DataManageView: View {
                     showWipeAlert = true
                 } label: {
                     Label("清空数据", systemImage: "trash")
-                        .foregroundStyle(Theme.expense)
+                        .foregroundStyle(Theme.danger)
+                }
+                .alert("清空所有数据？", isPresented: $showWipeAlert) {
+                    Button("取消", role: .cancel) {}
+                    Button("清空", role: .destructive) { store.wipe() }
+                } message: {
+                    Text("将删除全部流水、自定义分类、账户与账本，恢复为初始状态。此操作不可撤销。")
                 }
             } header: {
                 Text("危险操作")
@@ -58,16 +68,18 @@ struct DataManageView: View {
         }
         .navigationTitle("数据管理")
         .navigationBarTitleDisplayMode(.large)
-        .alert("清空所有数据？", isPresented: $showWipeAlert) {
-            Button("取消", role: .cancel) {}
-            Button("清空", role: .destructive) { store.wipe() }
-        } message: {
-            Text("将删除全部流水、自定义分类、账户与账本，恢复为初始状态。此操作不可撤销。")
-        }
-        .alert("导入完成", isPresented: $showImportAlert, presenting: importResult) { _ in
+        .alert(operationAlertTitle, isPresented: operationAlertPresented) {
             Button("好的", role: .cancel) {}
-        } message: { result in
-            Text("成功导入 \(result.imported) 笔，失败 \(result.failed) 笔。")
+        } message: {
+            operationAlertMessage
+        }
+        .fileExporter(
+            isPresented: $showExporter,
+            document: exportDocument,
+            contentType: .commaSeparatedText,
+            defaultFilename: "MoneyNote-\(Self.dateStamp())"
+        ) { result in
+            handleExport(result)
         }
         .fileImporter(
             isPresented: $showImporter,
@@ -78,29 +90,113 @@ struct DataManageView: View {
         }
     }
 
+    // MARK: 提示
+    private var operationAlertTitle: String {
+        switch operationAlert {
+        case .importResult(let result):
+            if result.imported == 0 && result.failed == 0 { return "未导入任何记录" }
+            guard result.failed > 0 else { return "导入完成" }
+            return result.imported == 0 ? "导入失败" : "部分导入失败"
+        case .failure(let title, _):
+            return title
+        case nil:
+            return ""
+        }
+    }
+
+    private var operationAlertMessage: Text {
+        switch operationAlert {
+        case .importResult(let result):
+            return importResultMessage(result)
+        case .failure(_, let message):
+            return Text(message)
+        case nil:
+            return Text("")
+        }
+    }
+
+    private func importResultMessage(_ result: ImportResult) -> Text {
+        if result.imported == 0 && result.failed == 0 {
+            return Text("没有找到可导入的记录，请检查 CSV 的表头与内容。")
+        }
+        if result.imported == 0 {
+            var message = AttributedString("失败 \(result.failed) 笔。")
+            message.foregroundColor = Theme.danger
+            return Text(message)
+        }
+        let failure = "失败 \(result.failed) 笔。"
+        var message = AttributedString("成功导入 \(result.imported) 笔，\(failure)")
+        if result.failed > 0, let range = message.range(of: failure) {
+            message[range].foregroundColor = Theme.danger
+        }
+        return Text(message)
+    }
+
     // MARK: 导出
     private func generateExport() {
-        let csv = store.exportCSV()
-        let filename = "MoneyNote-\(Self.dateStamp()).csv"
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
-        do {
-            try csv.write(to: url, atomically: true, encoding: .utf8)
-            exportURL = url
-        } catch {
-            exportURL = nil
-        }
+        exportDocument = CSVExportDocument(csv: store.exportCSV())
+        showExporter = true
+    }
+
+    private func handleExport(_ result: Result<URL, Error>) {
+        exportDocument = nil
+        guard case .failure(let error) = result, !isCancellation(error) else { return }
+        operationAlert = .failure(
+            title: "导出失败",
+            message: "无法导出 CSV 文件：\(errorDescription(error))"
+        )
     }
 
     // MARK: 导入
     private func handleImport(_ result: Result<[URL], Error>) {
-        guard case let .success(urls) = result, let url = urls.first else { return }
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        guard let data = try? Data(contentsOf: url),
-              let text = String(data: data, encoding: .utf8) else { return }
-        let outcome = store.importCSV(text)
-        importResult = ImportResult(imported: outcome.imported, failed: outcome.failed)
-        showImportAlert = true
+        switch result {
+        case .failure(let error):
+            guard !isCancellation(error) else { return }
+            operationAlert = .failure(
+                title: "导入失败",
+                message: "无法选择 CSV 文件：\(errorDescription(error))"
+            )
+        case .success(let urls):
+            guard let url = urls.first else {
+                operationAlert = .failure(
+                    title: "导入失败",
+                    message: "未选择有效的 CSV 文件，请重试。"
+                )
+                return
+            }
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            do {
+                let data = try Data(contentsOf: url)
+                guard let text = String(data: data, encoding: .utf8) else {
+                    operationAlert = .failure(
+                        title: "导入失败",
+                        message: "所选文件不是有效的 UTF-8 编码文本，请检查文件编码后重试。"
+                    )
+                    return
+                }
+                let outcome = store.importCSV(text)
+                operationAlert = .importResult(ImportResult(imported: outcome.imported, failed: outcome.failed))
+            } catch {
+                operationAlert = .failure(
+                    title: "导入失败",
+                    message: "无法读取「\(url.lastPathComponent)」：\(errorDescription(error))"
+                )
+            }
+        }
+    }
+
+    private func errorDescription(_ error: Error) -> String {
+        let description = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+        return description.isEmpty ? "请稍后重试。" : description
+    }
+
+    private func isCancellation(_ error: Error) -> Bool {
+        if let cocoaError = error as? CocoaError {
+            return cocoaError.code == .userCancelled
+        }
+        let nsError = error as NSError
+        return nsError.domain == NSCocoaErrorDomain && nsError.code == NSUserCancelledError
     }
 
     private static func dateStamp() -> String {
@@ -108,6 +204,34 @@ struct DataManageView: View {
         f.dateFormat = "yyyyMMdd-HHmmss"
         return f.string(from: Date())
     }
+}
+
+// MARK: - 导出文档
+private struct CSVExportDocument: FileDocument {
+    static var readableContentTypes: [UTType] { [.commaSeparatedText] }
+
+    let csv: String
+
+    init(csv: String) {
+        self.csv = csv
+    }
+
+    init(configuration: ReadConfiguration) throws {
+        guard let data = configuration.file.regularFileContents,
+              let csv = String(data: data, encoding: .utf8) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        self.csv = csv
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: Data(csv.utf8))
+    }
+}
+
+private enum OperationAlert {
+    case importResult(ImportResult)
+    case failure(title: String, message: String)
 }
 
 // MARK: - 导入结果
