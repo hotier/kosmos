@@ -49,8 +49,6 @@ struct EntryCommitRequest: Equatable, Hashable, Codable, Sendable {
         self.createdAt = createdAt
     }
 
-    var preparedEntry: PreparedEntry { entry }
-
     var contentFingerprint: String {
         EntryContentFingerprint.digest(
             entry: entry,
@@ -889,16 +887,6 @@ final class EntryCommitter {
             }
     }
 
-    private func bestRecord(
-        forCommitID commitID: String,
-        in records: [EntryJournalRecord]
-    ) -> EntryJournalRecord? {
-        records
-            .filter { $0.commitID == commitID }
-            .max { lhs, rhs in
-                recordRank(lhs) < recordRank(rhs)
-            }
-    }
 
     private func recordRank(_ record: EntryJournalRecord) -> (Int, Date) {
         let statusRank: Int

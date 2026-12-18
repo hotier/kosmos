@@ -112,16 +112,6 @@ enum EntrySubmissionPlan: Equatable, Sendable {
         }
     }
 
-    var preparedEntry: PreparedEntry? {
-        switch self {
-        case .autoPost(_, let entry, _),
-             .requiresReview(_, let entry, _, _):
-            return entry
-        case .needsCorrection:
-            return nil
-        }
-    }
-
     var warnings: [EntryWarning] {
         switch self {
         case .autoPost(_, _, let warnings),
@@ -132,10 +122,6 @@ enum EntrySubmissionPlan: Equatable, Sendable {
         }
     }
 
-    var isAutoPostable: Bool {
-        if case .autoPost = self { return true }
-        return false
-    }
 }
 
 struct EntryPipeline: Sendable {

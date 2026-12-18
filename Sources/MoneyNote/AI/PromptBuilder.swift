@@ -69,42 +69,6 @@ enum PromptBuilder {
         """
     }
 
-    // MARK: - 本地文本模型 prompt（Qwen2.5 / MiniCPM-V 文本模式，输出记账 JSON 数组）
-    static func localText(text: String, categories: [String]) -> String {
-        let catLine = categories.isEmpty ? "" : "可选分类：\(categories.joined(separator: "、"))"
-        return """
-        你是记账助手。把用户这句话转换成记账 JSON 数组，只输出 JSON，不要解释。
-
-        \(categoryRules(for: categories))
-
-        \(catLine)
-
-        用户：\(text)
-
-        按场景选字段（只输出该场景的）：
-        \(sceneSchemaBlock())
-
-        规则：支出为负数，收入为正数。只输出 JSON 数组。
-        """
-    }
-
-    // MARK: - 本地视觉模型 prompt（MiniCPM-V，输入图片，输出单笔记账 JSON 对象）
-    static func localVision(categories: [String]) -> String {
-        let catLine = categories.isEmpty ? "" : "可选分类：\(categories.joined(separator: "、"))"
-        return """
-        识别这张消费截图，只提取 1 笔订单，只输出 1 个 JSON 对象，不要解释。
-
-        \(categoryRules(for: categories))
-
-        \(catLine)
-
-        按场景选字段（只输出该场景的）：
-        \(sceneSchemaBlock())
-
-        强制规则：一张图片始终只输出 1 笔订单。图片有多笔订单、多次付款或多件商品时全部合并，amount 取各笔最终实付金额之和；支出为负数，收入/转账为正数。不要拆商品、打包费、优惠或分账。多商户时 merchant 写“多商户合并”，note 保留各笔摘要。只输出 1 个 JSON 对象，不要用数组包裹。
-        """
-    }
-
     // MARK: - 按模型族选择视觉 prompt（不同图文模型对话模板/约束不同）
     // Prompt 文案族由 ModelDescriptor 显式声明，不再从 modelId 猜。
     enum VisionSeries {
@@ -126,12 +90,6 @@ enum PromptBuilder {
         case .smolVLM2:
             return .smolVLM
         }
-    }
-
-    /// 兼容旧调用：只接受内置目录中的精确 modelId；未知模型返回 `.generic`。
-    static func visionSeries(forModelId id: String?) -> VisionSeries {
-        guard let model = ModelCatalog.model(id) else { return .generic }
-        return visionSeries(for: model)
     }
 
     static func localVision(categories: [String], model: ModelDescriptor) -> String {

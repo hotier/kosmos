@@ -77,15 +77,11 @@ final class AssistantChatModel {
     var resumableTaskId: String? = nil
     /// 上一轮成功查询的结构化条件，供“那收入呢”等最小追问继承。
     var lastQueryContext: AssistantQueryContext? = nil
-    /// 代码维护的会话状态：最近查询条件 + 已执行工具，供工具代理下一轮规划与追问继承。
+    /// 代码维护的会话状态：最近查询条件，供工具代理下一轮规划与追问继承。
     var lastAgentState: AssistantAgentState? = nil
 
     /// With continuation：管线的 confirm 回调 await 这里，等用户点「确认 / 取消」
     @ObservationIgnored private var confirmationContinuation: CheckedContinuation<Bool, Never>?
-
-    func append(_ message: ChatMessage) {
-        messages.append(message)
-    }
 
     /// 为当前流式回答分配唯一气泡；后续 step 与 partial 都只更新这个 id。
     func ensureAssistantResponseSlot(_ messageID: UUID?) -> UUID {

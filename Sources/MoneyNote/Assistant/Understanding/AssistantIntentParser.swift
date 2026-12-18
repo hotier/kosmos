@@ -59,48 +59,6 @@ enum AssistantIntentParser {
         return .failure(lastError)
     }
 
-    static func parseThrowing(_ rawOutput: String) throws -> AssistantIntentEnvelope {
-        switch parse(rawOutput) {
-        case .success(let envelope):
-            return envelope
-        case .failure(let error):
-            throw error
-        }
-    }
-
-    /// 仅对明确的通用建议/寒暄问题接受纯文本兜底，避免把账本问题中的自然语言数字当成事实。
-    static func plainTextReplyFallback(rawOutput: String,
-                                       question: String,
-                                       categories: [Category] = []) -> AssistantIntentEnvelope? {
-        let output = splitThink(rawOutput).answer
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !output.isEmpty, output.count <= 600,
-              !output.contains("{"), !output.contains("}") else {
-            return nil
-        }
-        guard AssistantRequestRouter.route(
-            question,
-            categories: categories
-        ) == .general else {
-            return nil
-        }
-
-        let advisory = ["怎么", "如何", "建议", "省钱", "理财", "技巧", "方法", "你好", "谢谢"]
-        let ledgerOrAction = [
-            "记账", "记一笔", "记一下", "删除", "删掉", "修改", "设置", "预算",
-            "上个月", "上上个月", "本月", "这个月", "今天", "昨天", "今年", "去年",
-            "查", "多少", "几笔", "流水", "交易", "余额", "收入", "支出", "开销",
-            "花费", "分类", "账户",
-        ]
-        guard advisory.contains(where: question.contains),
-              !ledgerOrAction.contains(where: question.contains) else {
-            return nil
-        }
-        return AssistantIntentEnvelope(operations: [
-            AssistantOperationDTO(type: "reply", text: String(output.prefix(600))),
-        ])
-    }
-
     /// 账本路由下的 `reply` 只能是请求补充槽位，不能替代事实查询直接给出财务结论。
     static func isSafeLedgerClarification(_ raw: String) -> Bool {
         let text = splitThink(raw).answer

@@ -1,16 +1,14 @@
 import SwiftUI
 import UIKit
 
-// MARK: - 记一笔 / 编辑
-/// 新建与编辑共用。编辑模式预填全部字段，保存走 store.update；新建走 store.add。
+// MARK: - 记一笔
+/// 新建一笔账目；编辑由 TransactionDetailView 承担。
 /// 分类网格复用 Components.swift 中的 CategoryChip。
 struct AddView: View {
     @Environment(Store.self) private var store
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
-    /// 传入则为编辑模式；不传为新建。
-    private let editing: Transaction?
     /// 点「⇄ AI 记账」→ 回 AI 聊天面板
     private let onSwitchToAI: (() -> Void)?
 
@@ -39,16 +37,8 @@ struct AddView: View {
 
     // MARK: Init
     init(onSwitchToAI: (() -> Void)? = nil) {
-        self.editing = nil
         self.onSwitchToAI = onSwitchToAI
     }
-
-    init(editing: Transaction?, onSwitchToAI: (() -> Void)? = nil) {
-        self.editing = editing
-        self.onSwitchToAI = onSwitchToAI
-    }
-
-    private var isEditing: Bool { editing != nil }
 
     // MARK: 派生值（避免在 body 内重算）
     private var typeCategories: [Category] {
@@ -328,7 +318,7 @@ struct AddView: View {
                 }
             }
             .disabled(isSaving)
-            .navigationTitle(isEditing ? "编辑" : "记一笔")
+            .navigationTitle("记一笔")
             .navigationBarTitleDisplayMode(.inline)
             .environment(\.locale, Locale(identifier: "zh_CN"))
             .toolbar {
@@ -388,37 +378,10 @@ struct AddView: View {
             ?? store.accounts.first?.id
             ?? ""
 
-        if let tx = editing {
-            type = tx.type
-            amountText = Money.format(tx.amountCents)
-            categoryId = tx.categoryId
-            accountId = tx.accountId ?? store.accounts.first?.id ?? ""
-            toAccountId = tx.toAccountId ?? defaultTo
-            merchant = tx.merchantOrNote   // 旧数据 merchant 为空 → 退 note
-            productName = tx.productName ?? ""
-            note = tx.note ?? ""
-            tagText = tx.tags.joined(separator: " ")
-            if let d = AppDate.parseDay(tx.date) { date = d }
-            discountText = tx.discountCents > 0 ? Money.format(tx.discountCents) : ""
-            refundText = tx.refundCents > 0 ? Money.format(tx.refundCents) : ""
-            installmentText = tx.installmentMonths.map(String.init) ?? ""
-            location = tx.location ?? ""
-            isReimbursable = tx.isReimbursable
-            excludeFromIncome = tx.excludeFromIncome
-            excludeFromBudget = tx.excludeFromBudget
-            showAdvanced = tx.discountCents > 0
-                || tx.refundCents > 0
-                || tx.installmentMonths != nil
-                || tx.location?.isEmpty == false
-                || tx.isReimbursable
-                || tx.excludeFromIncome
-                || tx.excludeFromBudget
-        } else {
-            type = .expense
-            accountId = store.accounts.first?.id ?? ""
-            toAccountId = defaultTo
-            categoryId = typeCategories.first?.id ?? ""
-        }
+        type = .expense
+        accountId = store.accounts.first?.id ?? ""
+        toAccountId = defaultTo
+        categoryId = typeCategories.first?.id ?? ""
         syncToAccount()
     }
 
@@ -448,7 +411,7 @@ struct AddView: View {
         let trimmedProduct = productName.trimmingCharacters(in: .whitespaces)
         let trimmedLocation = location.trimmingCharacters(in: .whitespaces)
         var tx = Transaction(
-            id: editing?.id ?? UUID().uuidString,
+            id: UUID().uuidString,
             amountCents: cents,
             type: type,
             categoryId: categoryId,
@@ -460,12 +423,10 @@ struct AddView: View {
             note: trimmedNote.isEmpty ? nil : trimmedNote,
             date: AppDate.minuteString(date),
             tags: parsedTags,
-            receiptUri: editing?.receiptUri,
-            createdAt: editing?.createdAt ?? Date().timeIntervalSince1970,
+            createdAt: Date().timeIntervalSince1970,
             discountCents: optionalCents(from: discountText) ?? 0,
             refundCents: optionalCents(from: refundText) ?? 0,
             installmentMonths: parsedInstallmentMonths.flatMap { $0 > 0 ? $0 : nil },
-            recurringRuleId: editing?.recurringRuleId,
             location: trimmedLocation.isEmpty ? nil : trimmedLocation,
             isReimbursable: isReimbursable,
             excludeFromIncome: excludeFromIncome,
@@ -485,11 +446,7 @@ struct AddView: View {
     }
 
     private func commit(_ tx: Transaction) {
-        if isEditing {
-            store.update(tx)
-        } else {
-            store.add(tx)
-        }
+        store.add(tx)
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         dismiss()
     }

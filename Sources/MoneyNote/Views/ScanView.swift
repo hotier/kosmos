@@ -8,9 +8,6 @@ struct ScanView: View {
     @Environment(Store.self) private var store
     @Environment(\.dismiss) private var dismiss
 
-    /// 进入时的动作（来自首页「+」菜单）：直接开相机 / 直接开相册；.none = 停在 idle
-    enum Entry { case none, camera, album }
-    var entry: Entry = .none
     /// 写入账本期间通知父层锁定返回入口；默认空实现，兼容现有调用。
     var onWriteLockChange: (Bool) -> Void = { _ in }
 
@@ -33,9 +30,7 @@ struct ScanView: View {
     @State private var isCommitting = false
     @State private var errorMsg = ""
     @State private var showCamera = false
-    @State private var showCameraDenied = false
     @State private var showAlbumPicker = false
-    @State private var didEnter = false
     @State private var extractionTask: Task<Void, Never>?
     @State private var saveTask: Task<Void, Never>?
 
@@ -87,18 +82,6 @@ struct ScanView: View {
             startPickerExtraction(item)
         }
         .photosPicker(isPresented: $showAlbumPicker, selection: $pickerItem, matching: .images)
-        .onAppear {
-            guard !didEnter else { return }
-            didEnter = true
-            switch entry {
-            case .camera:
-                if UIImagePickerController.isSourceTypeAvailable(.camera) { showCamera = true }
-            case .album:
-                showAlbumPicker = true
-            case .none:
-                break
-            }
-        }
         .fullScreenCover(isPresented: $showCamera) {
             CameraPicker { image in
                 showCamera = false
@@ -107,11 +90,6 @@ struct ScanView: View {
                 showCamera = false
             }
             .ignoresSafeArea()
-        }
-        .alert("无法使用相机", isPresented: $showCameraDenied) {
-            Button("好", role: .cancel) {}
-        } message: {
-            Text("请到 系统设置 → MoneyNote 开启相机权限，或改用「选择相册」。")
         }
         .overlay {
             if isWriteLocked {

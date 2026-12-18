@@ -323,13 +323,6 @@ final class Store {
 
     func currentMonth() -> String { AppDate.monthString() }
 
-    func monthOffset(_ month: String, by offset: Int) -> String {
-        guard let date = AppDate.parseMonth(month),
-              let shifted = Calendar(identifier: .gregorian).date(byAdding: .month, value: offset, to: date) else {
-            return month
-        }
-        return AppDate.monthString(shifted)
-    }
 
     /// 当前账本出现过的月份，倒序（最新在前）。
     func allMonths() -> [String] {
@@ -344,13 +337,7 @@ final class Store {
         LedgerQueries.summary(month: month, model: readModel)
     }
 
-    func balance(month: String) -> Int {
-        LedgerQueries.balance(month: month, model: readModel)
-    }
 
-    func categoryBreakdown(month: String, type: TxType) -> [(category: Category?, amount: Int)] {
-        LedgerQueries.categoryBreakdown(month: month, type: type, model: readModel)
-    }
 
     /// 指定分类在指定月份的支出合计（分）。
     func categoryExpense(categoryId: String, month: String) -> Int {
@@ -358,9 +345,6 @@ final class Store {
     }
 
     /// 近 N 个月的收支趋势（含当月，升序）。
-    func trend(monthsCount: Int) -> [(month: String, income: Int, expense: Int)] {
-        LedgerQueries.trend(monthsCount: monthsCount, currentMonth: currentMonth(), model: readModel)
-    }
 
     // MARK: - 任意日期区间统计（用于 周/月/年/自定义）
     /// 日期字符串比较（"yyyy-MM-dd" 可按字典序比较）。
@@ -390,14 +374,8 @@ final class Store {
     }
 
     /// 按分类统计指定月份区间（用于账户/标签维度）。
-    func breakdownByAccount(month: String) -> [(account: Account?, amount: Int)] {
-        LedgerQueries.breakdownByAccount(month: month, model: readModel)
-    }
 
     /// 按标签统计指定月份支出。
-    func breakdownByTag(month: String) -> [(tag: String, amount: Int)] {
-        LedgerQueries.breakdownByTag(month: month, model: readModel)
-    }
 
     // MARK: - 搜索（可指定账本范围）
     func search(_ query: String, allBooks: Bool = false) -> [Transaction] {
@@ -568,29 +546,14 @@ final class Store {
     }
 
     /// 指定月份（"YYYY-MM"）内有记账的日期集合（1...31）。
-    func recordedDays(month: String) -> Set<Int> {
-        Set(calendarStats(month: month).dailyCounts.keys)
-    }
 
     /// 指定月份每天的有效交易笔数（热力图用）：[day: count]。
-    func dailyCounts(month: String) -> [Int: Int] {
-        calendarStats(month: month).dailyCounts
-    }
 
     /// 当前账本截至今天的有效记录笔数。
-    var totalRecordCount: Int {
-        calendarStats(month: currentMonth()).totalRecordCount
-    }
 
     /// 当前账本截至今天的记账天数（去重有效日期）。
-    var totalRecordDays: Int {
-        calendarStats(month: currentMonth()).totalRecordDays
-    }
 
     /// 连续记账天数：今天未记时允许从昨天续算。
-    func consecutiveDays() -> Int {
-        calendarStats(month: currentMonth()).consecutiveDays
-    }
 
     // MARK: - 资产管理（账户汇总）
     /// 账户资产列表：账户 + 当前余额（分）。

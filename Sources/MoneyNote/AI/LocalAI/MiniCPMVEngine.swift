@@ -10,7 +10,6 @@ import UIKit
 // 运行时流程：
 //   1. isAvailable：模型组已完整下载 + 内存达标 + LlamaBridge 符号已加载
 //   2. parseImage：视觉模型 → 图片预处理 → LlamaBridge 图文推理 → JSON → BillInfo
-//   3. parseText ：任一模型 → 文本 prompt → LlamaBridge 文本推理 → JSON → BillInfo
 //   任一环节不可用 → 抛错；显式选择本引擎时不静默降级，自动模式才由 Router 切换候选。
 struct MiniCPMVEngine: LocalAIEngine {
     let modelId: String?
@@ -25,77 +24,7 @@ struct MiniCPMVEngine: LocalAIEngine {
         guard ModelCatalog.isCompatibleWithThisDevice(model) else { return false }
         let ready = await MainActor.run { ModelDownloadManager.shared.isReady(model) }
         // framework 已链接即可用；模型加载在首次 parse 时按需完成（mn_load）。
-        return ready && LlamaBridge.shared.isLinked
-    }
-
-    // MARK: - 文本
-    /// 「查账问答」：把 prompt 直接喂给文本模型，返回自然语言答案（不是 JSON）。
-    func answer(_ prompt: String) async -> String? {
-        guard !Task.isCancelled else { return nil }
-        guard model != nil, await isAvailable() else { return nil }
-        guard let model else { return nil }
-        let path = await MainActor.run { self.modelPath(model) }
-        let configuration = LlamaModelConfiguration(model: model)
-        guard !Task.isCancelled else { return nil }
-#if DEBUG
-        let trace = DebugAITraceStore.shared.begin(
-            kind: .assistantAnswer,
-            modelID: model.id,
-            stage: .inference
-        )
-#endif
-        let result = await LlamaBridge.shared.generateCancellable(
-            prompt: prompt,
-            modelPath: path,
-            mmprojPath: nil,
-            configuration: configuration
-        )
-        guard !Task.isCancelled else {
-#if DEBUG
-            DebugAITraceStore.shared.finish(
-                trace,
-                status: .cancelled,
-                stage: .cancelled
-            )
-#endif
-            return nil
-        }
-        guard let raw = result?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
-#if DEBUG
-            DebugAITraceStore.shared.finish(
-                trace,
-                status: .failed,
-                stage: .failed,
-                error: "模型未返回内容"
-            )
-#endif
-            return nil
-        }
-        let visible = ModelOutputChannelDecoder.decodeComplete(
-            raw,
-            initialChannel: .answer
-        ).answer
-        guard !visible.isEmpty else {
-#if DEBUG
-            DebugAITraceStore.shared.finish(
-                trace,
-                status: .failed,
-                stage: .failed,
-                rawOutput: raw,
-                error: "模型只返回了思考内容"
-            )
-#endif
-            return nil
-        }
-#if DEBUG
-        DebugAITraceStore.shared.finish(
-            trace,
-            status: .succeeded,
-            stage: .completed,
-            rawOutput: raw
-        )
-#endif
-        return visible
+        return ready
     }
 
     /// 流式问答：思考/回答通道由统一解码器产生，最终附带真实停止原因。
@@ -281,56 +210,6 @@ struct MiniCPMVEngine: LocalAIEngine {
             continuation.onTermination = { @Sendable _ in
                 worker.cancel()
             }
-        }
-    }
-
-    func parseText(_ text: String, context: LocalAIContext) async throws -> [BillInfo] {
-        try Task.checkCancellation()
-        guard model != nil, await isAvailable() else { throw AIError.localEngineUnavailable }
-        try Task.checkCancellation()
-        guard let model else { throw AIError.localEngineUnavailable }
-#if DEBUG
-        let trace = DebugAITraceStore.shared.begin(
-            kind: .textBill,
-            modelID: model.id,
-            stage: .preparing
-        )
-#endif
-        do {
-        let prompt = PromptBuilder.localText(text: text, categories: context.categoryNames)
-        let path = await MainActor.run { self.modelPath(model) }
-        let configuration = LlamaModelConfiguration(model: model)
-        try Task.checkCancellation()
-#if DEBUG
-        DebugAITraceStore.shared.transition(trace, to: .inference)
-#endif
-        let result = await LlamaBridge.shared.generateCancellable(
-            prompt: prompt,
-            modelPath: path,
-            mmprojPath: nil,
-            configuration: configuration
-        )
-        try Task.checkCancellation()
-        guard let raw = result else { throw AIError.localEngineUnavailable }
-#if DEBUG
-        DebugAITraceStore.shared.transition(trace, to: .parsing)
-#endif
-        let bills = AIExtractor.parseBills(raw, captureSource: .text)
-#if DEBUG
-        DebugAITraceStore.shared.finish(
-            trace,
-            status: .succeeded,
-            stage: .completed,
-            rawOutput: raw,
-            parsedCount: bills.count
-        )
-#endif
-        return bills
-        } catch {
-#if DEBUG
-            DebugAITraceStore.shared.finish(trace, error: error)
-#endif
-            throw error
         }
     }
 

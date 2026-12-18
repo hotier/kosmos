@@ -13,8 +13,6 @@ enum AssistantTransactionQuery {
         let range: AgentDateRange?
         let filters: [String: Any]
         let issue: String?
-
-        var total: Int { matchingCount }
     }
 
     static func transactions(

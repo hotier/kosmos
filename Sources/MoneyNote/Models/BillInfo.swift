@@ -169,32 +169,6 @@ struct BillInfo: Codable, Hashable, Sendable {
         return bill
     }
 
-    // 转 Transaction 草稿
-    func toTransaction(categories: [Category], accounts: [Account], bookId: String, receiptUri: String?) -> Transaction {
-        let cents = amount.map { Int((abs($0) * 100).rounded()) } ?? 0
-        // 时间精确到分钟：ISO time → "yyyy-MM-dd HH:mm"；无 time 用当前时间
-        let dateStr = AppDate.minute(fromISO: time) ?? AppDate.minuteString()
-        let accountId = Self.matchAccount(account, accounts: accounts)
-        let toAccountId = type == .transfer ? Self.matchAccount(toAccount, accounts: accounts, excluding: accountId) : nil
-        // 商户名必填：AI 没给 merchant 时，退旧 note（老习惯 note 里装商户名）
-        let merchantName = (merchant?.trimmingCharacters(in: .whitespaces).isEmpty == false)
-            ? merchant! : (note ?? "")
-        return Transaction(
-            amountCents: cents,
-            type: type,
-            categoryId: Self.mapCategory(category, categories: categories, type: type),
-            bookId: bookId,
-            accountId: accountId,
-            toAccountId: toAccountId,
-            merchant: merchantName,
-            productName: productName,
-            note: note,
-            date: dateStr,
-            tags: tags,
-            receiptUri: receiptUri
-        )
-    }
-
     static func mapCategory(_ hint: String?, categories: [Category], type: TxType) -> String {
         if type == .transfer {
             return categories.first(where: { $0.type == .transfer })?.id ?? "trf_default"
@@ -206,21 +180,6 @@ struct BillInfo: Codable, Hashable, Sendable {
         if let name = CategoryGuesser.guessName(hint ?? ""),
            let c = pool.first(where: { $0.name.contains(name) }) { return c.id }
         return pool.first(where: { $0.id.hasSuffix("other") })?.id ?? pool.first?.id ?? "exp_other"
-    }
-
-    static func matchAccount(_ hint: String?, accounts: [Account], excluding: String? = nil) -> String? {
-        guard let h = hint?.trimmingCharacters(in: .whitespacesAndNewlines), !h.isEmpty else { return nil }
-        if let exact = accounts.first(where: { $0.name == h || $0.id == h }) { return exact.id }
-        let candidates = accounts.filter {
-            $0.id != excluding && (h.contains($0.name) || $0.name.contains(h))
-        }
-        return candidates.count == 1 ? candidates[0].id : nil
-    }
-
-    static func today() -> String {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd"
-        return formatter.string(from: Date())
     }
 
     private static func parseDouble(_ value: Any?) -> Double? {

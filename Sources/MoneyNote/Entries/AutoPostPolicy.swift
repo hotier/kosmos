@@ -11,10 +11,6 @@ enum AutoPostDecision: Equatable, Sendable {
     case autoPost
     case manualReview([EntryReviewReason])
 
-    var isAutoPost: Bool {
-        if case .autoPost = self { return true }
-        return false
-    }
 }
 
 struct AutoPostPolicy: Sendable {

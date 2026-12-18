@@ -24,9 +24,6 @@ enum TxType: String, Codable, CaseIterable, Identifiable, Sendable {
         case .transfer: return "arrow.left.arrow.right"
         }
     }
-
-    /// 是否计入收支统计（转账不计入）
-    var affectsBalance: Bool { self != .transfer }
 }
 
 // MARK: - 分类

@@ -96,19 +96,6 @@ final class AgentDatabase: @unchecked Sendable {
         return out
     }
 
-    // MARK: - checkpoint（只读历史兼容）
-
-    func latestCheckpoint(taskId: String) -> (step: Int, messages: String)? {
-        lock.lock(); defer { lock.unlock() }
-        guard let db else { return nil }
-        var st: OpaquePointer?
-        guard sqlite3_prepare_v2(db, "SELECT step,messages FROM agent_checkpoint WHERE taskId=? ORDER BY id DESC LIMIT 1", -1, &st, nil) == SQLITE_OK else { return nil }
-        defer { sqlite3_finalize(st) }
-        bindText(st, 1, taskId)
-        guard sqlite3_step(st) == SQLITE_ROW else { return nil }
-        return (Int(sqlite3_column_int(st, 0)), colText(st, 1) ?? "")
-    }
-
     // MARK: - episode
 
     func saveEpisode(taskId: String, question: String, answer: String) {

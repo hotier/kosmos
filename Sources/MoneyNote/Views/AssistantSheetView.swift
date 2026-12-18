@@ -1235,11 +1235,6 @@ struct AssistantSheetView: View {
         startImageTask { pending.image }
     }
 
-    private func sendImage(_ image: UIImage) {
-        chat.enqueuePendingImage(image)
-        startNextPendingImageIfNeeded()
-    }
-
     private func loadPickedImage(_ item: PhotosPickerItem) {
         guard !isSending, !isCommitting, chat.pendingImages.isEmpty, activeTask == nil else { return }
         startImageTask {

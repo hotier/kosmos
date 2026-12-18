@@ -47,7 +47,6 @@ enum BillFieldCatalog {
             let placeholder: String
             switch spec.type {
             case "number": placeholder = "数字"
-            case "[string]": placeholder = #"["标签"]"#
             default: placeholder = "\"文本\""
             }
             return "\"\(spec.key)\":\(placeholder)"

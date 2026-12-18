@@ -24,10 +24,6 @@ struct CloudChatEngine: LocalAIEngine {
 
     func isAvailable() async -> Bool { isConfigured }
 
-    func parseText(_ text: String, context: LocalAIContext) async throws -> [BillInfo] {
-        throw AIError.localEngineUnavailable
-    }
-
     func parseImage(_ image: UIImage, context: LocalAIContext) async throws -> [BillInfo] {
         throw AIError.localEngineUnavailable
     }

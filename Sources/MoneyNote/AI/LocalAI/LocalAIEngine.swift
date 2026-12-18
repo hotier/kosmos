@@ -12,7 +12,6 @@ import UIKit
 /// 一次识别实际使用的引擎（用于 UI 展示「由 XX 识别」）
 enum LocalEngineUsed: String, Sendable {
     case miniCPMV = "离线模型"
-    case foundationModels = "系统模型"
     case rule = "规则引擎"
     case cloud = "云端"
     case none = "未识别"
@@ -36,8 +35,6 @@ protocol LocalAIEngine: Sendable {
     var supportsImageParsing: Bool { get }
     /// 当前是否可用（例如模型未下载、系统模型不可用 → false）
     func isAvailable() async -> Bool
-    /// 从一段自然语言文本解析账单
-    func parseText(_ text: String, context: LocalAIContext) async throws -> [BillInfo]
     /// 从一张图片（截图/票据）解析账单
     func parseImage(_ image: UIImage, context: LocalAIContext) async throws -> [BillInfo]
     /// 带真实阶段反馈的图片解析；未实现时回退到普通入口。
@@ -46,8 +43,6 @@ protocol LocalAIEngine: Sendable {
         context: LocalAIContext,
         onProgress: VisionRecognitionProgressHandler?
     ) async throws -> [BillInfo]
-    /// 查账问答（自然语言回答，非 JSON）—— 可选能力，默认不支持（extension 里给默认实现）
-    func answer(_ prompt: String) async -> String?
     /// 流式查账问答：思考与回答使用独立通道，并携带预算与真实结束原因。
     func answerEvents(
         _ prompt: String,
@@ -60,8 +55,6 @@ protocol LocalAIEngine: Sendable {
 extension LocalAIEngine {
     var supportsAnswering: Bool { false }
     var supportsImageParsing: Bool { true }
-    /// 可选能力：查账问答（自然语言回答，非 JSON）。默认不支持 → nil。
-    func answer(_ prompt: String) async -> String? { nil }
     /// 可选能力：流式问答。默认不支持并返回失败结束事件。
     func answerEvents(
         _ prompt: String,
@@ -101,42 +94,6 @@ struct LocalAIContext: Sendable {
 //   auto:  MiniCPM-V(已下载) → 系统模型 → 规则
 //   指定引擎不可用时同样降级到规则，保证「任何情况离线都能记账」。
 enum LocalAIRouter {
-    /// 「查账问答」：按引擎链找能 natural-language 回答的引擎（目前只有 MiniCPM-V 支持）
-    static func answer(_ prompt: String, settings: AISettings) async -> String? {
-        for engine in engineChain(settings: settings) {
-            guard !Task.isCancelled else { return nil }
-            guard engine.supportsAnswering else { continue }
-            let available = await engine.isAvailable()
-            guard !Task.isCancelled else { return nil }
-            if available, let a = await engine.answer(prompt), !Task.isCancelled, !a.isEmpty {
-                return a
-            }
-        }
-        return nil
-    }
-
-    /// 解析文本
-    static func parseText(_ text: String, settings: AISettings, context: LocalAIContext) async -> LocalAIResult {
-        let chain = engineChain(settings: settings)
-        for engine in chain {
-            guard !Task.isCancelled else { break }
-            let available = await engine.isAvailable()
-            guard !Task.isCancelled else { break }
-            if available {
-                do {
-                    let bills = try await engine.parseText(text, context: context)
-                    guard !Task.isCancelled else { break }
-                    if !bills.isEmpty { return LocalAIResult(bills: bills, used: engine.kind) }
-                } catch is CancellationError {
-                    break
-                } catch {
-                    if Task.isCancelled { break }
-                }
-            }
-        }
-        return LocalAIResult(bills: [], used: .none)
-    }
-
     /// 解析图片
     static func parseImage(
         _ image: UIImage,
@@ -252,7 +209,8 @@ enum LocalAIRouter {
         case .rule:
             return [rule]
         case .foundationModels:
-            return [FoundationModelsEngine()]
+            // 系统模型识图暂未接入：回退规则引擎，保证有可用结果。
+            return [rule]
         case .miniCPMV:
             // 用户明确选了「离线模型」→ 只用模型，不再用规则引擎兜底
             // （以前 rule 兜底会在模型 JSON 解析失败时返回很差的规则结果）
@@ -261,7 +219,6 @@ enum LocalAIRouter {
             // 自动：仍保留逐级降级
             return [
                 MiniCPMVEngine(modelId: settings.selectedModelId),
-                FoundationModelsEngine(),
                 rule,
             ]
         }

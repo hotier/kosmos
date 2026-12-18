@@ -5,14 +5,6 @@ enum AssistantOperationOutcome: Equatable, Sendable {
     case clarification(String)
     case cancelled(String)
     case failed(String)
-
-    var text: String {
-        switch self {
-        case .completed(let text), .clarification(let text),
-             .cancelled(let text), .failed(let text):
-            return text
-        }
-    }
 }
 
 /// 固定能力执行器：查询直接读账本；新增记账经统一草稿校验后自动入账，

@@ -128,20 +128,6 @@ struct GlassCircleButton: View {
     }
 }
 
-// MARK: - 玻璃胶囊按钮（无底色原生玻璃）
-struct GlassCapsule<Content: View>: View {
-    var tint: Color? = nil
-    var minHeight: CGFloat = 50
-    @ViewBuilder var content: Content
-
-    var body: some View {
-        content
-            .frame(maxWidth: .infinity, minHeight: minHeight)
-            .background(GlassCapsuleShape(tint: tint))
-            .clipShape(Capsule(style: .continuous))
-    }
-}
-
 // MARK: - 玻璃菜单（系统原生 Menu + 玻璃胶囊 label）
 /// `showsBackground: false` 用于「已在系统工具栏/自带玻璃容器内」的场景，
 /// 避免玻璃背景与系统工具栏玻璃叠加成双层玻璃。
@@ -190,36 +176,3 @@ struct GlassMenuItem: Identifiable {
     let action: () -> Void
 }
 
-// MARK: - 玻璃分段控件
-struct GlassSegmented<T: Hashable>: View {
-    let options: [T]
-    @Binding var selection: T
-    let title: (T) -> String
-
-    var body: some View {
-        HStack(spacing: 4) {
-            ForEach(options, id: \.self) { option in
-                let selected = option == selection
-                Button {
-                    withAnimation(.snappy(duration: 0.2)) { selection = option }
-                } label: {
-                    Text(title(option))
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(selected ? .white : .secondary)
-                        .padding(.vertical, 8)
-                        .frame(maxWidth: .infinity)
-                        .background {
-                            if selected {
-                                Capsule(style: .continuous).fill(Theme.accent)
-                            }
-                        }
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(selected ? [.isSelected] : [])
-            }
-        }
-        .padding(4)
-        .background(GlassCapsuleShape())
-        .clipShape(Capsule(style: .continuous))
-    }
-}

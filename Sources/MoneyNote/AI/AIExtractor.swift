@@ -19,10 +19,6 @@ final class AIExtractor {
         self.categories = categories
     }
 
-    func extract(image: UIImage) async throws -> [BillInfo] {
-        try await extractBatch(image: image).bills
-    }
-
     func extractBatch(
         image: UIImage,
         onProgress: VisionRecognitionProgressHandler? = nil
@@ -223,11 +219,6 @@ final class AIExtractor {
             }
             return updated
         }
-    }
-
-    /// 修复「JSON 值漏了引号」的宽松 JSON：把冒号后未加引号的裸词（如 expense / 2026-11-17 / 餐饮）补上引号。
-    nonisolated static func repairLooseJSON(_ s: String) -> String {
-        BillOutputParser.repairLooseJSON(s)
     }
 }
 

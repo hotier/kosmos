@@ -117,21 +117,7 @@ enum LedgerQueries {
         return (income, expense)
     }
 
-    static func balance(month: String, model: LedgerReadModel) -> Int {
-        let value = summary(month: month, model: model)
-        return value.income - value.expense
-    }
 
-    static func categoryBreakdown(month: String, type: TxType,
-                                  model: LedgerReadModel) -> [(category: Category?, amount: Int)] {
-        var totals: [String: Int] = [:]
-        for tx in currentTransactions(model) where monthKey(tx.date) == month && tx.type == type {
-            totals[tx.categoryId, default: 0] += abs(tx.amountCents)
-        }
-        return totals.map { id, amount in
-            (model.categories.first { $0.id == id }, amount)
-        }.sorted { $0.1 > $1.1 }
-    }
 
     static func categoryExpense(categoryId: String, month: String, model: LedgerReadModel) -> Int {
         currentTransactions(model)
@@ -139,16 +125,6 @@ enum LedgerQueries {
             .reduce(0) { $0 + abs($1.amountCents) }
     }
 
-    static func trend(monthsCount: Int, currentMonth: String,
-                      model: LedgerReadModel) -> [(month: String, income: Int, expense: Int)] {
-        var result: [(String, Int, Int)] = []
-        for offset in stride(from: monthsCount - 1, through: 0, by: -1) {
-            let month = monthOffset(currentMonth, by: -offset)
-            let value = summary(month: month, model: model)
-            result.append((month, value.income, value.expense))
-        }
-        return result
-    }
 
     static func transactions(inStart start: String, end: String,
                              model: LedgerReadModel) -> [Transaction] {
@@ -210,27 +186,7 @@ enum LedgerQueries {
             .map { $0 }
     }
 
-    static func breakdownByAccount(month: String,
-                                   model: LedgerReadModel) -> [(account: Account?, amount: Int)] {
-        var totals: [String: Int] = [:]
-        for tx in currentTransactions(model) where monthKey(tx.date) == month && tx.type == .expense {
-            totals[tx.accountId ?? "", default: 0] += abs(tx.amountCents)
-        }
-        return totals.map { id, amount in
-            (model.accounts.first { $0.id == id }, amount)
-        }.sorted { $0.1 > $1.1 }
-    }
 
-    static func breakdownByTag(month: String, model: LedgerReadModel) -> [(tag: String, amount: Int)] {
-        var totals: [String: Int] = [:]
-        for tx in currentTransactions(model) where monthKey(tx.date) == month && tx.type == .expense {
-            let tags = tx.tags.isEmpty ? ["未标记"] : tx.tags
-            for tag in tags {
-                totals[tag, default: 0] += abs(tx.amountCents) / tags.count
-            }
-        }
-        return totals.map { ($0.key, $0.value) }.sorted { $0.1 > $1.1 }
-    }
 
     static func search(_ query: String, allBooks: Bool = false,
                        model: LedgerReadModel) -> [Transaction] {

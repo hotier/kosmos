@@ -15,46 +15,10 @@ enum AssistantTransactionMatch: Equatable, Sendable {
     case none
     case single(Transaction)
     case ambiguous([Transaction])
-
-    var transaction: Transaction? {
-        guard case .single(let transaction) = self else { return nil }
-        return transaction
-    }
-
-    var candidates: [Transaction] {
-        switch self {
-        case .none: return []
-        case .single(let transaction): return [transaction]
-        case .ambiguous(let transactions): return transactions
-        }
-    }
 }
 
 /// 按当前账本和显式目标查找交易。所有条件取交集，0 笔返回 none，多笔返回完整歧义集合。
 enum AssistantTransactionMatcher {
-    /// 简化入口：调用方传入的 transactions 已限定为当前账本，且不启用分类名搜索。
-    static func match(_ target: AssistantTargetDTO,
-                      transactions: [Transaction]) -> AssistantTransactionMatch {
-        matchInPool(target: target, transactions: transactions, categories: [], dateWindow: nil)
-    }
-
-    static func match(_ target: AssistantTargetDTO,
-                      transactions: [Transaction],
-                      categories: [Category],
-                      dateWindow: AssistantDateWindow? = nil) -> AssistantTransactionMatch {
-        matchInPool(target: target, transactions: transactions,
-                    categories: categories, dateWindow: dateWindow)
-    }
-
-    static func match(target: AssistantTargetDTO?, in model: LedgerReadModel,
-                      dateWindow: AssistantDateWindow? = nil) -> AssistantTransactionMatch {
-        match(target: target,
-              transactions: model.transactions,
-              currentBookId: model.currentBookId,
-              categories: model.categories,
-              dateWindow: dateWindow)
-    }
-
     static func match(target: AssistantTargetDTO?,
                       transactions: [Transaction],
                       currentBookId: String,

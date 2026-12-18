@@ -17,7 +17,7 @@ swiftc -swift-version 6 -DDEBUG -parse-as-library \
   "$ROOT/Sources/MoneyNote/Entries/EntryDate.swift" \
   "$ROOT/Sources/MoneyNote/Entries/EntryDomainTypes.swift" \
   "$ROOT/Sources/MoneyNote/Entries/EntryJournalStore.swift" \
-  "$ROOT/Sources/MoneyNote/Entries/EntryPipelineSelfTest.swift" \
+  "$ROOT/Tests/EntryPipelineHarness/EntryPipelineSelfTest.swift" \
   "$ROOT/Sources/MoneyNote/Entries/EntrySubmissionPlan.swift" \
   "$ROOT/Sources/MoneyNote/Entries/EntryValidator.swift" \
   "$ROOT/Tests/EntryPipelineHarness/DiagnosticsStub.swift" \

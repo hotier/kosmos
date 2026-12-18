@@ -92,36 +92,6 @@ enum AssistantV2SelfTest {
         }
         expect(&result, clean.contains("正常文本"), "Prompt 清理保留普通用户文本")
 
-        let promptQuestion = "下下个月餐饮支出多少"
-        let prompt = AssistantPromptBuilder.build(
-            question: promptQuestion,
-            currentBookName: "日常账本",
-            categories: Category.defaults,
-            accounts: Account.defaults,
-            now: fixedNow()
-        )
-        expect(&result,
-               prompt.count <= AssistantPromptBuilder.maxPromptCharacters
-                   && prompt.contains(promptQuestion)
-                   && prompt.contains("next_month")
-                   && prompt.contains("下下个月"),
-               "Prompt 在长度上限内保留当前问题与日期目录")
-
-        let longHistory = [
-            AssistantConversationTurn(role: .user, text: String(repeating: "历", count: 500)),
-            AssistantConversationTurn(role: .assistant, text: String(repeating: "答", count: 500)),
-        ]
-        let boundedPrompt = AssistantPromptBuilder.build(
-            question: promptQuestion,
-            categories: Category.defaults,
-            accounts: Account.defaults,
-            history: longHistory,
-            now: fixedNow()
-        )
-        expect(&result,
-               boundedPrompt.count <= AssistantPromptBuilder.maxPromptCharacters
-                   && boundedPrompt.contains(promptQuestion),
-               "长历史上限不会挤掉当前问题")
 
     }
 
@@ -177,18 +147,6 @@ enum AssistantV2SelfTest {
                    "账本路由：\(question)")
         }
 
-        expect(&result,
-               AssistantIntentParser.plainTextReplyFallback(
-                   rawOutput: "复利是长期积累后的收益增长。",
-                   question: "如何理解复利？"
-               )?.operations.first?.type == "reply",
-               "通用问题允许纯文本兜底")
-        expect(&result,
-               AssistantIntentParser.plainTextReplyFallback(
-                   rawOutput: "建议减少外卖支出。",
-                   question: "11月怎么省钱"
-               ) == nil,
-               "账本问题不允许纯文本绕过事实查询")
         expect(&result,
                !AssistantIntentParser.isSafeLedgerClarification("建议减少外卖支出。"),
                "账本回复拒绝未经查询的财务建议")
@@ -1624,76 +1582,6 @@ enum AssistantV2SelfTest {
             sourceOperation: source
         )
 
-        // 1. Prompt 注入上一轮结构化查询条件与继承规则
-        let prompt = AssistantPromptBuilder.build(
-            question: "这笔钱用来干嘛了",
-            categories: Category.defaults,
-            accounts: Account.defaults,
-            history: [
-                AssistantConversationTurn(role: .user, text: "我昨天花了多少钱"),
-                AssistantConversationTurn(role: .assistant, text: "2026-12-17：支出 ¥20.30。"),
-            ],
-            queryContext: context,
-            now: now
-        )
-        expect(&result,
-               prompt.contains("上一轮查询条件")
-                   && prompt.contains("\"operationType\":\"query_summary\"")
-                   && prompt.contains("\"start\":\"2026-12-01\"")
-                   && prompt.contains("\"kind\":\"expense\"")
-                   && prompt.contains("inherit")
-                   && prompt.count <= AssistantPromptBuilder.maxPromptCharacters,
-               "模型 Prompt 注入上一轮查询状态与增量继承规则")
-
-        let noContextPrompt = AssistantPromptBuilder.build(
-            question: "昨天午餐 25 元",
-            categories: Category.defaults,
-            accounts: Account.defaults,
-            now: now
-        )
-        expect(&result,
-               !noContextPrompt.contains("上一轮查询条件（JSON"),
-               "没有上一轮查询时不注入状态段")
-
-        let longSource = AssistantOperationDTO(
-            type: "query_transactions",
-            start: "2026-12-01",
-            end: "2026-12-17",
-            kind: "expense",
-            limit: 20,
-            query: String(repeating: "商", count: 400),
-            tag: String(repeating: "标", count: 200),
-            sort: "date_desc",
-            category: "餐饮",
-            account: "微信",
-            merchant: "星巴克"
-        )
-        let longContext = AssistantQueryContext(
-            operationType: "query_transactions",
-            kind: "expense",
-            limit: 20,
-            start: "2026-12-01",
-            end: "2026-12-17",
-            month: nil,
-            sourceOperation: longSource
-        )
-        let bounded = AssistantPromptBuilder.build(
-            question: "这笔钱用来干嘛了",
-            categories: Category.defaults,
-            accounts: Account.defaults,
-            history: [
-                AssistantConversationTurn(role: .user, text: String(repeating: "历", count: 500)),
-                AssistantConversationTurn(role: .assistant, text: String(repeating: "答", count: 500)),
-            ],
-            queryContext: longContext,
-            now: now
-        )
-        expect(&result,
-               bounded.count <= AssistantPromptBuilder.maxPromptCharacters
-                   && bounded.contains("这笔钱用来干嘛了")
-                   && bounded.contains("上一轮查询条件"),
-               "超长上下文/历史仍在上限内且保留当前问题")
-
         // 2. inherit 增量协议解析
         func decodeEnvelope(_ json: String) -> AssistantIntentEnvelope {
             guard let data = json.data(using: .utf8),
@@ -1776,45 +1664,6 @@ enum AssistantV2SelfTest {
                ) == nil,
                "非指代问题不会误用上一轮明细退路")
 
-        // 4. GBNF 语法自洽性：引用到的规则都有定义
-        let grammar = AssistantIntentGrammar.envelope
-        let ruleLines = grammar.split(separator: "\n")
-            .map(String.init)
-            .filter { $0.contains("::=") }
-        var definedRules = Set<String>()
-        for line in ruleLines {
-            let name = line.components(separatedBy: "::=").first?
-                .trimmingCharacters(in: .whitespaces) ?? ""
-            if !name.isEmpty { definedRules.insert(name) }
-        }
-        var undefinedRules: [String] = []
-        for line in ruleLines {
-            var body = line.components(separatedBy: "::=").dropFirst().joined(separator: "::=")
-            // 先移除字符类，再移除字符串字面量，剩下的标识符都是规则引用。
-            body = body.replacingOccurrences(
-                of: #"\[(?:\\.|[^\]\\])*\]"#,
-                with: " ",
-                options: .regularExpression
-            )
-            body = body.replacingOccurrences(
-                of: #"\"(?:\\.|[^\"\\])*\""#,
-                with: " ",
-                options: .regularExpression
-            )
-            let tokens = body.components(separatedBy: CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_").inverted)
-                .filter { !$0.isEmpty && $0.first?.isLetter == true }
-            for token in tokens where !definedRules.contains(token) && !undefinedRules.contains(token) {
-                undefinedRules.append(token)
-            }
-        }
-        expect(&result,
-               grammar.hasPrefix("root ::= ")
-                   && definedRules.contains("root")
-                   && definedRules.contains("operations")
-                   && definedRules.contains("operationType")
-                   && definedRules.contains("inheritMember")
-                   && undefinedRules.isEmpty,
-               "GBNF 语法含 operations/type 约束且所有引用规则已定义（未定义：\(undefinedRules)）")
     }
 
     private static func checkSynthesisEnrichmentAndGuard(_ result: inout Result, now: Date) {
@@ -2239,20 +2088,15 @@ enum AssistantV2SelfTest {
                    && validated?.operations.first?.inherit == nil,
                "工具调用 inherit 经状态解析后可执行")
 
-        // 6. 会话状态外置：记录最近查询条件与已执行工具，限制长度
+        // 6. 会话状态外置：记录最近查询条件与更新时间
         var state = AssistantAgentState(updatedAt: now.timeIntervalSince1970)
-        expect(&result, state.promptJSON().isEmpty, "无历史状态时不输出状态 JSON")
-        for index in 0..<14 {
-            state.recordQuery(context, tools: ["query_summary"], at: now.timeIntervalSince1970 + Double(index))
-        }
-        let stateJSON = state.promptJSON()
+        expect(&result, state.lastQueryContext == nil, "初始状态无上一轮查询条件")
+        state.recordQuery(context, at: now.timeIntervalSince1970 + 1)
         expect(&result,
-               state.lastExecutedTools.count == 12
-                   && state.lastQueryContext?.operationType == "query_transactions"
-                   && stateJSON.contains("\"lastQueryContext\"")
-                   && stateJSON.contains("\"lastExecutedTools\"")
-                   && stateJSON.contains("query_transactions"),
-               "Agent 状态保存在代码中并生成紧凑状态 JSON")
+               state.lastQueryContext?.operationType == "query_transactions"
+                   && state.lastQueryContext?.start == "2026-12-01"
+                   && state.updatedAt == now.timeIntervalSince1970 + 1,
+               "Agent 状态保存在代码中并记录最近查询条件")
     }
 
     private static func checkAutoPostGuard(_ result: inout Result, now: Date) {

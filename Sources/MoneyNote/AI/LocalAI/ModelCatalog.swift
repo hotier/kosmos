@@ -262,7 +262,6 @@ struct ModelDescriptor: Codable, Hashable, Sendable, Identifiable {
     var totalBytes: Int64 { files.reduce(0) { $0 + $1.bytes } }
     var isVision: Bool { capability == .vision }
 
-    func fileURL(in root: URL) -> URL { root.appendingPathComponent(id) }
 }
 
 enum ModelCatalog {

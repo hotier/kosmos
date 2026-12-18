@@ -21,7 +21,7 @@ struct AssistantToolAgentClient {
         var response: AssistantToolResponse?
         var answer: String
         var thinking: String
-        var error: AssistantIntentModelError?
+        var error: AssistantModelError?
         var parseError: AssistantIntentParseError?
     }
 
@@ -39,7 +39,7 @@ struct AssistantToolAgentClient {
         onPartial: ((String) -> Void)? = nil,
         onThinking: ((String) -> Void)? = nil,
         isCancelled: (() -> Bool)? = nil
-    ) async -> Result<AssistantToolPlan, AssistantIntentModelError> {
+    ) async -> Result<AssistantToolPlan, AssistantModelError> {
         let selectedTools = tools.isEmpty ? AssistantToolCatalog.all : tools
         let grammar = AssistantToolGrammar.response(for: selectedTools.map(\.name))
         #if DEBUG

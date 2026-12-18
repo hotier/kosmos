@@ -120,10 +120,6 @@ enum AssistantDatePhraseParser {
         )
     }
 
-    static func containsExactDateMention(in raw: String) -> Bool {
-        !expressions(in: raw).isEmpty
-    }
-
     private static func resolvedDay(
         match: NSTextCheckingResult,
         source: NSString,

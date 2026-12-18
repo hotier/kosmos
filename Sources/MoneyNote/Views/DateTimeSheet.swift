@@ -11,7 +11,6 @@ struct DateTimeSheet: View {
     @State private var date = Date()
     @State private var didLoad = false
 
-    private let cal = Calendar(identifier: .gregorian)
 
     var body: some View {
         NavigationStack {

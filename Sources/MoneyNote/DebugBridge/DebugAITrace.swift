@@ -190,8 +190,7 @@ final class DebugAITraceStore: @unchecked Sendable {
         rawOutput: String? = nil,
         thinking: String? = nil,
         ocrText: String? = nil,
-        parsedCount: Int? = nil,
-        at time: Date = Date()
+        parsedCount: Int? = nil
     ) {
         lock.lock()
         defer { lock.unlock() }
@@ -205,7 +204,6 @@ final class DebugAITraceStore: @unchecked Sendable {
         )
         records[index].revision = takeRevisionLocked()
         moveToFrontLocked(at: index)
-        _ = time
     }
 
     /// Called by streaming consumers. The first token is timestamped immediately,
@@ -316,8 +314,7 @@ final class DebugAITraceStore: @unchecked Sendable {
         rawOutput: String? = nil,
         thinking: String? = nil,
         ocrText: String? = nil,
-        parsedCount: Int? = nil,
-        at time: Date = Date()
+        parsedCount: Int? = nil
     ) {
         let cancelled = error is CancellationError || Task.isCancelled
         finish(
@@ -328,8 +325,7 @@ final class DebugAITraceStore: @unchecked Sendable {
             thinking: thinking,
             ocrText: ocrText,
             parsedCount: parsedCount,
-            error: error.localizedDescription,
-            at: time
+            error: error.localizedDescription
         )
     }
 

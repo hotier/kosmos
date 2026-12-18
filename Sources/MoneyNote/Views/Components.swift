@@ -99,36 +99,6 @@ struct CategoryChip: View {
     }
 }
 
-/// 顶部月度切换菜单（HomeView / StatsView / BudgetView 复用）。
-struct MonthPickerMenu: View {
-    let months: [String]
-    @Binding var selected: String
-    var trailingIcon: String = "chevron.down"
-
-    var body: some View {
-        Menu {
-            ForEach(months, id: \.self) { month in
-                Button {
-                    selected = month
-                } label: {
-                    if month == selected {
-                        Label(MonthFormatter.display(month), systemImage: "checkmark")
-                    } else {
-                        Text(MonthFormatter.display(month))
-                    }
-                }
-            }
-        } label: {
-            HStack(spacing: 4) {
-                Text(MonthFormatter.display(selected))
-                    .font(.subheadline.weight(.medium))
-                Image(systemName: trailingIcon)
-                    .font(.caption2)
-            }
-        }
-        .accessibilityLabel("切换月份，当前 \(MonthFormatter.display(selected))")
-    }
-}
 
 /// 账本切换按钮与紧凑选择弹层（HomeView / StatsView 复用）。
 struct BookSwitcherButton: View {

@@ -131,23 +131,6 @@ final class DiagnosticLog: @unchecked Sendable {
         return entries
     }
 
-    /// 脱敏纯文本报告（无上下文时的兼容入口）
-    func exportText() -> String {
-        DiagnosticReportBuilder.build(DiagnosticReportSnapshot(
-            appVersion: DiagnosticReportPlatform.appVersion,
-            appBuild: DiagnosticReportPlatform.appBuild,
-            operatingSystem: DiagnosticReportPlatform.operatingSystem,
-            deviceType: DiagnosticReportPlatform.genericDeviceType,
-            journal: DiagnosticJournalSnapshot(
-                activeCount: nil,
-                archiveCount: nil,
-                state: "当前入口未采集运行上下文"
-            ),
-            logEntries: reportLogEntries(),
-            sensitiveValues: DiagnosticReportPlatform.runtimeSensitiveValues()
-        ))
-    }
-
     @MainActor
     func exportReport(
         store: Store?,

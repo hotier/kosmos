@@ -57,7 +57,6 @@ final class AssistantPipeline {
         } else if let seedContext {
             agentState = AssistantAgentState(
                 lastQueryContext: seedContext,
-                lastExecutedTools: [],
                 updatedAt: now.timeIntervalSince1970
             )
         } else {
@@ -490,7 +489,7 @@ final class AssistantPipeline {
                     batch.lastQueryContext = nextContext
                     queryContext = nextContext
                 }
-                recordExecutedOperation(operation.type, context: nextContext)
+                recordExecutedOperation(context: nextContext)
                 if !isReply {
                     emit(.toolResult, text)
                 }
@@ -605,7 +604,7 @@ final class AssistantPipeline {
     }
 
     private func handleModelPlanningFailure(
-        _ error: AssistantIntentModelError,
+        _ error: AssistantModelError,
         question: String,
         context: AssistantQueryContext?,
         store: any AssistantLedgerAccess,
@@ -615,11 +614,11 @@ final class AssistantPipeline {
         case .cancelled:
             return finishCancelled()
         case .aiDisabled:
-            let message = AssistantIntentModelError.aiDisabled.localizedDescription
+            let message = AssistantModelError.aiDisabled.localizedDescription
             emit(.validationError, message)
             return finishFailed(message, reason: "AI 模式已关闭")
         case .modelUnavailable:
-            let message = AssistantIntentModelError.modelUnavailable.localizedDescription
+            let message = AssistantModelError.modelUnavailable.localizedDescription
             emit(.validationError, message)
             return finishFailed(message, reason: "没有可用的 AI 模型")
         case .emptyOutput:
@@ -627,7 +626,7 @@ final class AssistantPipeline {
             emit(.validationError, message)
             return finishFailed(message, reason: "模型空输出")
         case .incompleteOutput(let reason):
-            let message = "模型没有完整理解这句话（\(AssistantIntentModelError.incompleteOutput(reason).localizedDescription)）"
+            let message = "模型没有完整理解这句话（\(AssistantModelError.incompleteOutput(reason).localizedDescription)）"
             emit(.validationError, message)
             return finishFailed(message, reason: "模型输出未完成")
         case .parseFailed(let parseError, _):
@@ -658,9 +657,9 @@ final class AssistantPipeline {
         }
     }
 
-    private func recordExecutedOperation(_ tool: String, context: AssistantQueryContext?) {
+    private func recordExecutedOperation(context: AssistantQueryContext?) {
         var state = agentState ?? AssistantAgentState()
-        state.recordQuery(context, tools: [tool], at: now.timeIntervalSince1970)
+        state.recordQuery(context, at: now.timeIntervalSince1970)
         agentState = state
     }
 

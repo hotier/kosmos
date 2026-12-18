@@ -8,7 +8,7 @@ import llama   // <- mn_shim.h（module.modulemap 暴露），符号来自预编
 //   - 不再 dlsym 原始 llama_* 符号。所有调用经 mn_shim（mn_load / mn_gen_text / mn_gen_image），
 //     由 C 封装吃掉 llama.cpp 版本差异。
 //   - 预编译 xcframework 由 SwiftPM binaryTarget(LlamaFramework) 链接，xtool 构建时自动下载/链接。
-//   - 未放 framework / 未链接时：mn_load 返回 NULL → isLoaded=false → 上层 MiniCPMVEngine 降级规则引擎。
+//   - 未放 framework / 未链接时：mn_load 返回 NULL → 加载失败 → 上层 MiniCPMVEngine 降级规则引擎。
 //
 // 注意：mn_load 较重（会 mmap 模型）。这里只做「符号可用性」级探测，真正加载在 ensureLoaded(modelPath:) 时按需完成并缓存。
 
@@ -51,48 +51,6 @@ struct LlamaModelConfiguration: Hashable, Sendable {
         sampling = model.sampling
         context = model.context
         templateValidation = model.templateValidation
-    }
-
-    static func compatibility(maxTokens: Int = 512, temperature: Float = 0.7) -> LlamaModelConfiguration {
-        LlamaModelConfiguration(
-            modelId: nil,
-            templateFamily: .miniCPMV46ChatML,
-            thinking: .toggleableOff,
-            bosPolicy: .tokenizerDefault,
-            sampling: ModelSamplingConfiguration(
-                temperature: temperature,
-                topK: 100,
-                topP: 0.95,
-                minP: 0,
-                repeatPenalty: 1.03,
-                repeatLastN: 64
-            ),
-            context: ModelContextConfiguration(
-                contextLength: ModelContextConfiguration.standard.contextLength,
-                batchSize: ModelContextConfiguration.standard.batchSize,
-                microBatchSize: ModelContextConfiguration.standard.microBatchSize,
-                defaultMaxOutputTokens: max(1, maxTokens)
-            ),
-            templateValidation: nil
-        )
-    }
-
-    private init(
-        modelId: String?,
-        templateFamily: ModelTemplateFamily,
-        thinking: ModelThinkingConfiguration,
-        bosPolicy: ModelBOSPolicy,
-        sampling: ModelSamplingConfiguration,
-        context: ModelContextConfiguration,
-        templateValidation: ModelTemplateValidationMetadata?
-    ) {
-        self.modelId = modelId
-        self.templateFamily = templateFamily
-        self.thinking = thinking
-        self.bosPolicy = bosPolicy
-        self.sampling = sampling
-        self.context = context
-        self.templateValidation = templateValidation
     }
 
     func effectiveThinking(requested: Bool) -> Bool {
@@ -190,14 +148,8 @@ struct LlamaImageOutcome: Equatable, Sendable {
 final class LlamaBridge: @unchecked Sendable {
     static let shared = LlamaBridge()
 
-    /// 是否已成功加载模型（mn_ctx 就绪）。供 UI/引擎跨线程读取时返回加锁快照。
+    /// 是否已成功加载模型（mn_ctx 就绪）。
     private var loadedState = false
-    var isLoaded: Bool {
-        lock.lock(); defer { lock.unlock() }
-        return loadedState
-    }
-    /// framework 二进制是否链接进进程（mn_shim 符号可用）
-    private(set) var isLinked = true
 
     /// 当前持有的上下文句柄（OpaquePointer == mn_ctx*）
     private var ctx: OpaquePointer?
@@ -302,11 +254,6 @@ final class LlamaBridge: @unchecked Sendable {
             validateTemplateIfNeeded(configuration)
         }
         return true
-    }
-
-    func unload() {
-        lock.lock(); defer { lock.unlock() }
-        unloadLocked()
     }
 
     /// 仅当当前活动模型仍是调用方预期的路径时卸载，避免延迟卸载误伤刚加载的新模型。
@@ -445,89 +392,6 @@ final class LlamaBridge: @unchecked Sendable {
             thinking_max_tokens: Int32(resolvedBudget.reasoningMaxTokens),
             answer_max_tokens: Int32(resolvedBudget.answerMaxTokens)
         )
-    }
-
-    // MARK: - 文本推理
-
-    /// 旧版兼容文本生成。返回 nil 表示未就绪/失败，由上层降级。
-    func generate(prompt: String, modelPath: String, mmprojPath: String?,
-                  maxTokens: Int = 512, temperature: Float = 0.7) -> String? {
-        let configuration = LlamaModelConfiguration.compatibility(
-            maxTokens: maxTokens,
-            temperature: temperature
-        )
-        return generate(prompt: prompt, modelPath: modelPath, mmprojPath: mmprojPath,
-                        configuration: configuration, maxTokens: maxTokens, thinking: false)
-    }
-
-    /// 配置驱动文本生成：模板、thinking、采样、BOS 策略均来自 ModelDescriptor。
-    func generate(prompt: String, modelPath: String, mmprojPath: String?,
-                  configuration: LlamaModelConfiguration,
-                  maxTokens: Int? = nil, thinking: Bool = false) -> String? {
-        let resolvedMaxTokens = max(1, maxTokens ?? configuration.context.defaultMaxOutputTokens)
-        return generate(prompt: prompt, modelPath: modelPath, mmprojPath: mmprojPath,
-                        configuration: configuration, maxTokens: resolvedMaxTokens,
-                        thinking: thinking, cancellation: nil)
-    }
-
-    func generateCancellable(prompt: String, modelPath: String, mmprojPath: String?,
-                             maxTokens: Int = 512, temperature: Float = 0.7) async -> String? {
-        let configuration = LlamaModelConfiguration.compatibility(
-            maxTokens: maxTokens,
-            temperature: temperature
-        )
-        return await generateCancellable(
-            prompt: prompt, modelPath: modelPath, mmprojPath: mmprojPath,
-            configuration: configuration, maxTokens: maxTokens, thinking: false
-        )
-    }
-
-    func generateCancellable(prompt: String, modelPath: String, mmprojPath: String?,
-                             configuration: LlamaModelConfiguration,
-                             maxTokens: Int? = nil, thinking: Bool = false) async -> String? {
-        let resolvedMaxTokens = max(1, maxTokens ?? configuration.context.defaultMaxOutputTokens)
-        let cancellation = LlamaGenerationCancellation()
-        if Task.isCancelled { cancellation.cancel(); return nil }
-        return await withTaskCancellationHandler {
-            let result = await Task.detached(priority: .userInitiated) { [self, cancellation] in
-                generate(prompt: prompt, modelPath: modelPath, mmprojPath: mmprojPath,
-                         configuration: configuration, maxTokens: resolvedMaxTokens,
-                         thinking: thinking, cancellation: cancellation)
-            }.value
-            return Task.isCancelled || cancellation.isCancelled ? nil : result
-        } onCancel: {
-            cancellation.cancel()
-        }
-    }
-
-    private func generate(prompt: String, modelPath: String, mmprojPath: String?,
-                          configuration: LlamaModelConfiguration, maxTokens: Int, thinking: Bool,
-                          cancellation: LlamaGenerationCancellation?) -> String? {
-        lock.lock(); defer { lock.unlock() }
-        guard cancellation?.isCancelled != true else { return nil }
-        guard ensureLoaded(modelPath: modelPath, mmprojPath: mmprojPath, configuration: configuration),
-              let ctx else { return nil }
-        guard cancellation?.isCancelled != true else { return nil }
-        let generationConfig = makeGenerationConfig(
-            configuration,
-            thinking: thinking,
-            budget: .modelDefault(maxTokens)
-        )
-
-        let cap = 64 * 1024
-        var buf = [CChar](repeating: 0, count: cap)
-        let n: Int32 = prompt.withCString { p in
-            buf.withUnsafeMutableBufferPointer { bp in
-                withUnsafePointer(to: generationConfig) { configPointer in
-                    mn_gen_text_ex_cancellable(
-                        ctx, p, bp.baseAddress, Int32(cap), Int32(maxTokens),
-                        configPointer, cancellation?.token
-                    )
-                }
-            }
-        }
-        guard n > 0, cancellation?.isCancelled != true else { return nil }
-        return String(decoding: buf.prefix(while: { $0 != 0 }).map { UInt8(bitPattern: $0) }, as: UTF8.self)
     }
 
     // MARK: - 流式文本推理（逐 token 回调 → 结构化思考/回答事件）
@@ -691,48 +555,6 @@ final class LlamaBridge: @unchecked Sendable {
     }
 
     // MARK: - 图文推理（视觉模型）
-
-    func generate(prompt: String, image: UIImage, modelPath: String, mmprojPath: String,
-                  maxTokens: Int = 512, temperature: Float = 0.7) -> String? {
-        let configuration = LlamaModelConfiguration.compatibility(
-            maxTokens: maxTokens,
-            temperature: temperature
-        )
-        return generate(prompt: prompt, image: image, modelPath: modelPath, mmprojPath: mmprojPath,
-                        configuration: configuration, maxTokens: maxTokens, thinking: false)
-    }
-
-    func generate(prompt: String, image: UIImage, modelPath: String, mmprojPath: String,
-                  configuration: LlamaModelConfiguration,
-                  maxTokens: Int? = nil, thinking: Bool = false) -> String? {
-        let resolvedMaxTokens = max(1, maxTokens ?? configuration.context.defaultMaxOutputTokens)
-        return runImageGeneration(
-            prompt: prompt, image: image, modelPath: modelPath, mmprojPath: mmprojPath,
-            configuration: configuration, maxTokens: resolvedMaxTokens,
-            thinking: thinking, cancellation: nil
-        ).text
-    }
-
-    func generateCancellable(prompt: String, image: UIImage, modelPath: String, mmprojPath: String,
-                             maxTokens: Int = 512, temperature: Float = 0.7) async -> String? {
-        let configuration = LlamaModelConfiguration.compatibility(
-            maxTokens: maxTokens,
-            temperature: temperature
-        )
-        return await generateCancellable(
-            prompt: prompt, image: image, modelPath: modelPath, mmprojPath: mmprojPath,
-            configuration: configuration, maxTokens: maxTokens, thinking: false
-        )
-    }
-
-    func generateCancellable(prompt: String, image: UIImage, modelPath: String, mmprojPath: String,
-                             configuration: LlamaModelConfiguration,
-                             maxTokens: Int? = nil, thinking: Bool = false) async -> String? {
-        await generateDetailedCancellable(
-            prompt: prompt, image: image, modelPath: modelPath, mmprojPath: mmprojPath,
-            configuration: configuration, maxTokens: maxTokens, thinking: thinking
-        ).text
-    }
 
     /// 带失败阶段的识图入口：引擎据此区分“模型加载失败 / 视觉组件不可用 / 上下文不足 / 解析失败”。
     func generateDetailedCancellable(prompt: String, image: UIImage, modelPath: String,

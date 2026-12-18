@@ -38,7 +38,6 @@ struct EntryCaptureResult {
         self.replayedCommitIDs = replayedCommitIDs
     }
 
-    var hasPendingReview: Bool { !review.isEmpty }
     var wasReplayed: Bool { !replayedCommitIDs.isEmpty }
 }
 

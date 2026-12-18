@@ -284,18 +284,3 @@ struct RootView: View {
     }
 }
 
-/// 占位功能页（尚未实现的功能入口）。
-struct PlaceholderFeatureView: View {
-    let title: String
-    let icon: String
-
-    var body: some View {
-        ContentUnavailableView(
-            title,
-            systemImage: icon,
-            description: Text("该功能正在开发中，敬请期待。")
-        )
-        .navigationTitle(title)
-        .navigationBarTitleDisplayMode(.large)
-    }
-}
