@@ -1118,6 +1118,80 @@ enum AssistantV2SelfTest {
                    && categoryBreakdown?.kind == "expense",
                "钱去哪了切换为分类统计")
 
+        let spendDetail = AssistantFollowUpIntentParser.parse(
+            "这笔钱用来干嘛了",
+            context: context,
+            categories: categories,
+            now: now
+        )?.operations.first
+        expect(&result,
+               spendDetail?.type == "query_transactions"
+                   && spendDetail?.kind == "expense"
+                   && spendDetail?.start == "2026-12-01"
+                   && spendDetail?.end == "2026-12-17"
+                   && spendDetail?.sort == "date_desc"
+                   && spendDetail?.limit == 5,
+               "“这笔钱用来干嘛了”转为继承时间与类型的逐笔明细")
+
+        let boughtDetail = AssistantFollowUpIntentParser.parse(
+            "具体买了什么",
+            context: context,
+            categories: categories,
+            now: now
+        )?.operations.first
+        expect(&result,
+               boughtDetail?.type == "query_transactions"
+                   && boughtDetail?.kind == "expense"
+                   && boughtDetail?.start == "2026-12-01"
+                   && boughtDetail?.end == "2026-12-17",
+               "“具体买了什么”转为同一时间范围的支出明细")
+
+        let categoryDetail = AssistantFollowUpIntentParser.parse(
+            "餐饮明细",
+            context: context,
+            categories: categories,
+            now: now
+        )?.operations.first
+        expect(&result,
+               categoryDetail?.type == "query_transactions"
+                   && categoryDetail?.kind == "expense"
+                   && categoryDetail?.category == "餐饮"
+                   && categoryDetail?.start == "2026-12-01"
+                   && categoryDetail?.end == "2026-12-17",
+               "分类明细保留分类筛选并列出逐笔交易")
+
+        let detailWithNewRange = AssistantFollowUpIntentParser.parse(
+            "上个月买了什么",
+            context: context,
+            categories: categories,
+            now: now
+        )?.operations.first
+        expect(&result,
+               detailWithNewRange?.type == "query_transactions"
+                   && detailWithNewRange?.start == "2026-11-01"
+                   && detailWithNewRange?.end == "2026-11-30",
+               "明细追问可同时切换时间范围")
+
+        let detailCategoryBreakdown = AssistantFollowUpIntentParser.parse(
+            "这笔钱花在哪些分类",
+            context: context,
+            categories: categories,
+            now: now
+        )?.operations.first
+        expect(&result,
+               detailCategoryBreakdown?.type == "query_categories",
+               "分类分布问题仍走分类统计而非明细")
+
+        let unrelatedDefinition = AssistantFollowUpIntentParser.parse(
+            "那复利是什么呢",
+            context: context,
+            categories: categories,
+            now: now
+        )?.operations.first
+        expect(&result,
+               unrelatedDefinition == nil,
+               "定义类问题不会被当作账本明细追问")
+
         let foodMonth = AssistantFollowUpIntentParser.parse(
             "那上个月餐饮多少钱呢",
             context: context,

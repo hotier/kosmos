@@ -44,6 +44,7 @@ enum AssistantFollowUpIntentParser {
         )
         let topLimit = limitSelection(in: question)
         let categoryBreakdownRequested = requestsCategoryBreakdown(question)
+        let detailRequested = requestsSpendDetail(question)
         let accountResolution = accountMatch(
             in: question,
             categories: categories,
@@ -55,6 +56,7 @@ enum AssistantFollowUpIntentParser {
             || question.hasSuffix("呢？") || question.hasSuffix("呢?")
             || hasSwitchPrefix
             || categoryBreakdownRequested
+            || detailRequested
             || (
                 newPeriodRange != nil
                     && question.count <= 24
@@ -69,6 +71,7 @@ enum AssistantFollowUpIntentParser {
             return nil
         }
         if newPeriodRange != nil,
+           !detailRequested,
            !isSlotOnlyFollowUp(
                question,
                categories: categories,
@@ -113,6 +116,18 @@ enum AssistantFollowUpIntentParser {
                 accounts: accounts
             )
             return AssistantIntentEnvelope(operations: [operation])
+        }
+
+        if detailRequested,
+           !categoryBreakdownRequested,
+           let detail = detailFollowUpOperation(
+               context: context,
+               range: range,
+               requestedKind: requestedKind,
+               category: followUpCategory,
+               account: requestedAccount
+           ) {
+            return AssistantIntentEnvelope(operations: [detail])
         }
 
         if let source = context.sourceOperation,
@@ -581,6 +596,66 @@ enum AssistantFollowUpIntentParser {
         question.contains("分类") || question.contains("类别")
             || ["钱去哪", "去哪了", "花哪", "花在哪", "消费都去哪", "支出都去哪"]
                 .contains(where: question.contains)
+    }
+
+    /// “这笔钱用来干嘛了”“具体买了什么”“看下明细”等指向上一轮收支总额的明细追问。
+    /// 只收录不含“怎么 / 如何 / 帮我 / 是什么 / 有哪些”等新意图标记的说法，
+    /// 避免与 shouldDeferToNewIntent 冲突。
+    private static func requestsSpendDetail(_ question: String) -> Bool {
+        let cues = [
+            "用来干嘛", "干嘛用的", "干嘛用", "干嘛了", "干了什么", "干了啥",
+            "干了些什么", "干了些啥", "干什么了", "做什么了", "用来做什么",
+            "做什么用", "做什么的", "买了什么", "买的什么", "买什么了",
+            "买些什么", "买了些啥", "买啥了", "买了啥", "买的啥", "都买了什么",
+            "买些什么东西", "花在什么", "花在啥", "花在了什么", "花到哪",
+            "花到哪里", "什么用途", "具体用途", "用途", "明细", "具体内容",
+            "什么内容", "哪些内容", "消费内容", "消费明细", "支出明细",
+            "收入明细", "哪几项", "哪几样", "啥东西", "什么项目", "消费了啥",
+            "都是啥", "都花到哪",
+        ]
+        return cues.contains(where: question.contains)
+    }
+
+    /// 把“这笔钱……”的指代转成同一时间范围与类型下的逐笔明细查询。
+    private static func detailFollowUpOperation(
+        context: AssistantQueryContext,
+        range: AgentDateRange?,
+        requestedKind: String?,
+        category: String?,
+        account: String?
+    ) -> AssistantOperationDTO? {
+        let supported: Set<String> = [
+            "query_summary", "query_categories", "query_top", "query_transactions",
+            "query_monthly_trend", "search_transactions", "list_recent",
+        ]
+        guard supported.contains(context.operationType) else { return nil }
+        let source = context.sourceOperation
+        let normalizedKind: String
+        switch requestedKind?.lowercased() {
+        case "expense": normalizedKind = "expense"
+        case "income": normalizedKind = "income"
+        case "transfer": normalizedKind = "transfer"
+        case "both", "all", "summary": normalizedKind = "all"
+        default: normalizedKind = "expense"
+        }
+        let limit = min(max(context.limit ?? 20, 1), 20)
+        let sort = source?.sort == "amount_desc" ? "amount_desc" : "date_desc"
+        return AssistantOperationDTO(
+            type: "query_transactions",
+            period: nil,
+            start: range?.start,
+            end: range?.end,
+            kind: normalizedKind,
+            limit: limit,
+            query: source?.query,
+            tag: source?.tag,
+            minAmount: source?.minAmount,
+            maxAmount: source?.maxAmount,
+            sort: sort,
+            category: category ?? source?.category,
+            account: account ?? source?.account,
+            merchant: source?.merchant
+        )
     }
 
     private static func isSlotOnlyFollowUp(
