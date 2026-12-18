@@ -45,6 +45,35 @@ struct CloudChatEndpoint: Equatable, Sendable {
     }
 }
 
+// MARK: - 云端请求体构造（纯 Foundation，Linux harness 可直接测试）
+
+/// OpenAI 兼容 `/chat/completions` 请求体。
+/// 结构化输出（意图解析等）默认附带 `response_format: {"type":"json_object"}`；
+/// 部分兼容服务不识别该字段时由调用方去掉后重试。
+enum CloudChatRequestPayload {
+    static func make(
+        model: String,
+        prompt: String,
+        structured: Bool,
+        maxTokens: Int,
+        includeResponseFormat: Bool = true
+    ) -> [String: Any] {
+        var body: [String: Any] = [
+            "model": model,
+            "stream": true,
+            "temperature": structured ? 0.1 : 0.4,
+            "max_tokens": maxTokens,
+            "messages": [
+                ["role": "user", "content": prompt],
+            ],
+        ]
+        if structured, includeResponseFormat {
+            body["response_format"] = ["type": "json_object"]
+        }
+        return body
+    }
+}
+
 // MARK: - 云端流式响应解析（纯 Foundation，Linux harness 可直接测试）
 
 /// OpenAI 兼容 `/chat/completions` 响应中的一条增量数据。

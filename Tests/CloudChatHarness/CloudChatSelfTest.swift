@@ -18,9 +18,56 @@ enum CloudChatSelfTest {
     static func run() -> Result {
         var result = Result()
         checkEndpoint(&result)
+        checkRequestPayload(&result)
         checkStreamLines(&result)
         checkFullBody(&result)
         return result
+    }
+
+    private static func checkRequestPayload(_ result: inout Result) {
+        let structured = CloudChatRequestPayload.make(
+            model: "glm-4-flash",
+            prompt: "{\"operations\":[]}",
+            structured: true,
+            maxTokens: 512
+        )
+        result.check(
+            (structured["response_format"] as? [String: String]) == ["type": "json_object"],
+            "结构化请求附带 response_format json_object"
+        )
+        result.check(
+            (structured["temperature"] as? Double) == 0.1,
+            "结构化请求使用低温采样"
+        )
+        result.check(
+            (structured["stream"] as? Bool) == true
+                && (structured["model"] as? String) == "glm-4-flash"
+                && (structured["max_tokens"] as? Int) == 512,
+            "结构化请求保留流式/模型/长度字段"
+        )
+
+        let withoutFormat = CloudChatRequestPayload.make(
+            model: "glm-4-flash",
+            prompt: "p",
+            structured: true,
+            maxTokens: 512,
+            includeResponseFormat: false
+        )
+        result.check(
+            withoutFormat["response_format"] == nil,
+            "兼容重试请求不携带 response_format"
+        )
+
+        let plain = CloudChatRequestPayload.make(
+            model: "glm-4-flash",
+            prompt: "你好",
+            structured: false,
+            maxTokens: 1024
+        )
+        result.check(
+            plain["response_format"] == nil && (plain["temperature"] as? Double) == 0.4,
+            "普通对话请求不带 response_format 且使用常规温度"
+        )
     }
 
     private static func checkEndpoint(_ result: inout Result) {

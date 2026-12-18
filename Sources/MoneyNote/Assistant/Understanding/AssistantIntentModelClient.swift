@@ -39,9 +39,9 @@ enum AssistantIntentModelError: Error, Equatable, LocalizedError, Sendable {
     }
 }
 
-/// 单次模型调用：问题 → 紧凑 Prompt → 结构化事件流 → 结构化意图。
-/// 意图解析始终关闭思考并使用固定短预算；只解析 answer 通道，
-/// 通道内容不经自然语言清洗，避免破坏 JSON 字段。
+/// 单次模型调用：问题 + 上一轮查询状态 → 紧凑 Prompt → 语法约束的结构化事件流 → 结构化意图。
+/// 意图解析始终关闭思考并使用固定短预算；本地模型使用 GBNF 语法在解码层保证输出是
+/// 合法 `{"operations":[...]}` JSON；首次解析失败时带同一语法做一次短重试。
 @MainActor
 struct AssistantIntentModelClient {
     let settings: AISettings
@@ -50,12 +50,21 @@ struct AssistantIntentModelClient {
         self.settings = settings
     }
 
+    private struct AttemptOutcome {
+        var envelope: AssistantIntentEnvelope?
+        var answer: String
+        var thinking: String
+        var error: AssistantIntentModelError?
+        var parseError: AssistantIntentParseError?
+    }
+
     func interpret(
         question: String,
         currentBookName: String = "",
         categories: [Category] = [],
         accounts: [Account] = [],
         history: [AssistantConversationTurn] = [],
+        queryContext: AssistantQueryContext? = nil,
         now: Date = Date(),
         onPartial: ((String) -> Void)? = nil,
         onThinking: ((String) -> Void)? = nil,
@@ -114,19 +123,153 @@ struct AssistantIntentModelClient {
             categories: categories,
             accounts: accounts,
             history: history,
+            queryContext: queryContext,
             now: now
-        )
-        let stream = AgentModelProvider.streamAnswer(
-            prompt,
-            settings: settings,
-            thinking: false,
-            grammar: nil,
-            budget: .structured,
-            recoveryInstruction: AgentModelProvider.structuredRecoveryInstruction
         )
         #if DEBUG
         DebugAITraceStore.shared.transition(trace, to: .streaming)
         #endif
+
+        var outcome = await runAttempt(
+            prompt: prompt,
+            question: question,
+            categories: categories,
+            onPartial: onPartial,
+            onThinking: onThinking,
+            isCancelled: isCancelled
+        )
+
+        // 解析失败：带同一语法与严格重试指令再试一次；取消不重试。
+        if outcome.envelope == nil, let parseError = outcome.parseError {
+            diagLog(
+                "AssistantIntentModelClient",
+                "意图 JSON 解析失败，启用语法约束重试: \(parseError.localizedDescription)",
+                category: .ai,
+                level: .warn
+            )
+            DiagnosticLog.shared.flushNow()
+            let retryPrompt = prompt + "\n\n" + AssistantIntentGrammar.retryInstruction
+            let retry = await runAttempt(
+                prompt: retryPrompt,
+                question: question,
+                categories: categories,
+                onPartial: onPartial,
+                onThinking: onThinking,
+                isCancelled: isCancelled
+            )
+            if let envelope = retry.envelope {
+                outcome = AttemptOutcome(
+                    envelope: envelope,
+                    answer: retry.answer.isEmpty ? outcome.answer : retry.answer,
+                    thinking: retry.thinking.isEmpty ? outcome.thinking : retry.thinking,
+                    error: nil,
+                    parseError: nil
+                )
+            } else if retry.error != nil {
+                // 重试被取消/无输出等：返回重试阶段的真实错误。
+                outcome = retry
+            } else if let retryParseError = retry.parseError {
+                outcome = AttemptOutcome(
+                    envelope: nil,
+                    answer: retry.answer.isEmpty ? outcome.answer : retry.answer,
+                    thinking: retry.thinking.isEmpty ? outcome.thinking : retry.thinking,
+                    error: nil,
+                    parseError: retryParseError
+                )
+            }
+        }
+
+        #if DEBUG
+        DebugAITraceStore.shared.transition(trace, to: .parsing)
+        #endif
+
+        if let envelope = outcome.envelope {
+            #if DEBUG
+            finishTrace(
+                .succeeded,
+                rawOutput: outcome.answer,
+                thinking: outcome.thinking,
+                parsedCount: envelope.operations.count
+            )
+            #endif
+            return .success(AssistantModelInterpretation(
+                envelope: envelope,
+                rawOutput: outcome.answer,
+                thinking: outcome.thinking
+            ))
+        }
+        if let error = outcome.error {
+            let status: DebugAITraceStatus = error == .cancelled ? .cancelled : .failed
+            #if DEBUG
+            finishTrace(
+                status,
+                rawOutput: outcome.answer,
+                thinking: outcome.thinking,
+                error: error.localizedDescription
+            )
+            #endif
+            return .failure(error)
+        }
+        let error = outcome.parseError ?? .jsonNotFound
+        #if DEBUG
+        finishTrace(
+            .failed,
+            rawOutput: outcome.answer,
+            thinking: outcome.thinking,
+            error: error.localizedDescription
+        )
+        #endif
+        return .failure(.parseFailed(error: error, rawOutput: outcome.answer))
+    }
+
+    func interpretThrowing(
+        question: String,
+        currentBookName: String = "",
+        categories: [Category] = [],
+        accounts: [Account] = [],
+        history: [AssistantConversationTurn] = [],
+        queryContext: AssistantQueryContext? = nil,
+        now: Date = Date(),
+        onPartial: ((String) -> Void)? = nil,
+        onThinking: ((String) -> Void)? = nil,
+        isCancelled: (() -> Bool)? = nil
+    ) async throws -> AssistantModelInterpretation {
+        switch await interpret(
+            question: question,
+            currentBookName: currentBookName,
+            categories: categories,
+            accounts: accounts,
+            history: history,
+            queryContext: queryContext,
+            now: now,
+            onPartial: onPartial,
+            onThinking: onThinking,
+            isCancelled: isCancelled
+        ) {
+        case .success(let result):
+            return result
+        case .failure(let error):
+            throw error
+        }
+    }
+
+    /// 单次模型调用：收集回答通道并按意图契约解析，不做 UI/轨迹副作用。
+    private func runAttempt(
+        prompt: String,
+        question: String,
+        categories: [Category],
+        onPartial: ((String) -> Void)?,
+        onThinking: ((String) -> Void)?,
+        isCancelled: (() -> Bool)?
+    ) async -> AttemptOutcome {
+        let stream = AgentModelProvider.streamAnswer(
+            prompt,
+            settings: settings,
+            thinking: false,
+            grammar: AssistantIntentGrammar.envelope,
+            budget: .structured,
+            recoveryInstruction: AgentModelProvider.structuredRecoveryInstruction
+        )
 
         var answer = ""
         var thinking = ""
@@ -136,15 +279,13 @@ struct AssistantIntentModelClient {
 
         for await event in stream {
             if isCancelled?() == true || Task.isCancelled {
-                #if DEBUG
-                finishTrace(
-                    .cancelled,
-                    rawOutput: lastAnswer,
+                return AttemptOutcome(
+                    envelope: nil,
+                    answer: lastAnswer,
                     thinking: lastThinking,
-                    error: "已停止理解"
+                    error: .cancelled,
+                    parseError: nil
                 )
-                #endif
-                return .failure(.cancelled)
             }
 
             switch event {
@@ -171,42 +312,26 @@ struct AssistantIntentModelClient {
             case .completed(let value):
                 completion = value
             }
-
-            #if DEBUG
-            DebugAITraceStore.shared.recordStreamProgress(
-                trace,
-                rawOutput: lastAnswer,
-                thinking: lastThinking,
-                phase: .streaming
-            )
-            #endif
         }
 
-        #if DEBUG
-        DebugAITraceStore.shared.transition(trace, to: .parsing)
-        #endif
         if isCancelled?() == true || Task.isCancelled {
-            #if DEBUG
-            finishTrace(
-                .cancelled,
-                rawOutput: lastAnswer,
+            return AttemptOutcome(
+                envelope: nil,
+                answer: lastAnswer,
                 thinking: lastThinking,
-                error: "已停止理解"
+                error: .cancelled,
+                parseError: nil
             )
-            #endif
-            return .failure(.cancelled)
         }
 
         guard let finalCompletion = completion else {
-            #if DEBUG
-            finishTrace(
-                .failed,
-                rawOutput: lastAnswer,
+            return AttemptOutcome(
+                envelope: nil,
+                answer: lastAnswer,
                 thinking: lastThinking,
-                error: "模型流没有给出结束状态"
+                error: .incompleteOutput(.failed),
+                parseError: nil
             )
-            #endif
-            return .failure(.incompleteOutput(.failed))
         }
         diagLog(
             "AssistantIntentModelClient",
@@ -215,118 +340,66 @@ struct AssistantIntentModelClient {
             category: .ai
         )
         if finalCompletion.finishReason == .cancelled {
-            #if DEBUG
-            finishTrace(
-                .cancelled,
-                rawOutput: lastAnswer,
+            return AttemptOutcome(
+                envelope: nil,
+                answer: lastAnswer,
                 thinking: lastThinking,
-                error: "已停止理解"
+                error: .cancelled,
+                parseError: nil
             )
-            #endif
-            return .failure(.cancelled)
         }
         guard finalCompletion.finishReason.isComplete else {
-            let error = AssistantIntentModelError.incompleteOutput(
-                finalCompletion.finishReason
-            )
-            #if DEBUG
-            finishTrace(
-                .failed,
-                rawOutput: lastAnswer,
+            return AttemptOutcome(
+                envelope: nil,
+                answer: lastAnswer,
                 thinking: lastThinking,
-                error: error.localizedDescription
+                error: .incompleteOutput(finalCompletion.finishReason),
+                parseError: nil
             )
-            #endif
-            return .failure(error)
         }
 
         let visibleAnswer = lastAnswer
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !visibleAnswer.isEmpty else {
-            #if DEBUG
-            finishTrace(
-                .failed,
-                rawOutput: lastAnswer,
+            return AttemptOutcome(
+                envelope: nil,
+                answer: lastAnswer,
                 thinking: lastThinking,
-                error: "本地模型没有返回内容"
+                error: .emptyOutput,
+                parseError: nil
             )
-            #endif
-            return .failure(.emptyOutput)
         }
 
         switch AssistantIntentParser.parse(visibleAnswer) {
         case .success(let envelope):
-            #if DEBUG
-            finishTrace(
-                .succeeded,
-                rawOutput: visibleAnswer,
-                thinking: lastThinking,
-                parsedCount: envelope.operations.count
-            )
-            #endif
-            return .success(AssistantModelInterpretation(
+            return AttemptOutcome(
                 envelope: envelope,
-                rawOutput: visibleAnswer,
-                thinking: lastThinking
-            ))
+                answer: visibleAnswer,
+                thinking: lastThinking,
+                error: nil,
+                parseError: nil
+            )
         case .failure(let error):
             if let fallback = AssistantIntentParser.plainTextReplyFallback(
                 rawOutput: visibleAnswer,
                 question: question,
                 categories: categories
             ) {
-                #if DEBUG
-                finishTrace(
-                    .succeeded,
-                    rawOutput: visibleAnswer,
-                    thinking: lastThinking,
-                    parsedCount: fallback.operations.count
-                )
-                #endif
-                return .success(AssistantModelInterpretation(
+                return AttemptOutcome(
                     envelope: fallback,
-                    rawOutput: visibleAnswer,
-                    thinking: lastThinking
-                ))
+                    answer: visibleAnswer,
+                    thinking: lastThinking,
+                    error: nil,
+                    parseError: nil
+                )
             }
-            #if DEBUG
-            finishTrace(
-                .failed,
-                rawOutput: visibleAnswer,
+            return AttemptOutcome(
+                envelope: nil,
+                answer: visibleAnswer,
                 thinking: lastThinking,
-                error: error.localizedDescription
+                error: nil,
+                parseError: error
             )
-            #endif
-            return .failure(.parseFailed(error: error, rawOutput: visibleAnswer))
-        }
-    }
-
-    func interpretThrowing(
-        question: String,
-        currentBookName: String = "",
-        categories: [Category] = [],
-        accounts: [Account] = [],
-        history: [AssistantConversationTurn] = [],
-        now: Date = Date(),
-        onPartial: ((String) -> Void)? = nil,
-        onThinking: ((String) -> Void)? = nil,
-        isCancelled: (() -> Bool)? = nil
-    ) async throws -> AssistantModelInterpretation {
-        switch await interpret(
-            question: question,
-            currentBookName: currentBookName,
-            categories: categories,
-            accounts: accounts,
-            history: history,
-            now: now,
-            onPartial: onPartial,
-            onThinking: onThinking,
-            isCancelled: isCancelled
-        ) {
-        case .success(let result):
-            return result
-        case .failure(let error):
-            throw error
         }
     }
 }

@@ -91,6 +91,7 @@ final class AssistantPipeline {
                 categories: store.categories,
                 accounts: store.accounts,
                 history: history,
+                queryContext: context,
                 now: now,
                 onPartial: { [weak self] _ in
                     self?.onPartial?("正在理解你的请求…")
@@ -124,7 +125,11 @@ final class AssistantPipeline {
                 if !result.thinking.isEmpty {
                     emit(.thinking, "已完成请求理解")
                 }
-                envelope = result.envelope
+                let resolved = AssistantIntentContextResolver.resolve(
+                    result.envelope,
+                    context: context
+                )
+                envelope = resolved
                 source = .model
             case .failure(.cancelled):
                 return finishCancelled()
@@ -145,10 +150,26 @@ final class AssistantPipeline {
                 emit(.validationError, message)
                 return finishFailed(message, reason: "模型输出未完成")
             case .failure(.parseFailed(let error, _)):
-                let message = "我没能可靠理解这句话（\(error.localizedDescription)）。"
-                    + "请换成“上个月开销多少”或“昨天午餐 25 元”这类明确说法。"
-                emit(.validationError, message)
-                return finishFailed(message, reason: error.localizedDescription)
+                if let context,
+                   let fallback = AssistantFollowUpIntentParser.failedModelFallback(
+                       question: question,
+                       context: context
+                   ) {
+                    diagLog(
+                        "AssistantPipeline",
+                        "模型意图解析失败，按上一轮查询上下文退回明细查询",
+                        category: .ai,
+                        level: .warn
+                    )
+                    emit(.toolCall, "理解请求：退回上一轮查询条件")
+                    envelope = fallback
+                    source = .context
+                } else {
+                    let message = "我没能可靠理解这句话（\(error.localizedDescription)）。"
+                        + "请换成“上个月开销多少”或“昨天午餐 25 元”这类明确说法。"
+                    emit(.validationError, message)
+                    return finishFailed(message, reason: error.localizedDescription)
+                }
             }
         }
 

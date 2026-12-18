@@ -25,6 +25,7 @@ enum AssistantV2SelfTest {
         checkRouting(&result)
         checkRuleIntents(&result, now: now)
         checkFollowUps(&result, now: now)
+        checkContextInheritanceAndGrammar(&result, now: now)
         checkAutoPostGuard(&result, now: now)
         return result
     }
@@ -1600,6 +1601,218 @@ enum AssistantV2SelfTest {
                    now: now
                ) == nil,
                "账户简称歧义时不会任选第一个")
+    }
+
+    private static func checkContextInheritanceAndGrammar(_ result: inout Result, now: Date) {
+        let source = AssistantOperationDTO(
+            type: "query_summary",
+            start: "2026-12-01",
+            end: "2026-12-17",
+            kind: "expense",
+            limit: 5,
+            category: "餐饮"
+        )
+        let context = AssistantQueryContext(
+            operationType: "query_summary",
+            kind: "expense",
+            limit: 5,
+            start: "2026-12-01",
+            end: "2026-12-17",
+            month: nil,
+            sourceOperation: source
+        )
+
+        // 1. Prompt 注入上一轮结构化查询条件与继承规则
+        let prompt = AssistantPromptBuilder.build(
+            question: "这笔钱用来干嘛了",
+            categories: Category.defaults,
+            accounts: Account.defaults,
+            history: [
+                AssistantConversationTurn(role: .user, text: "我昨天花了多少钱"),
+                AssistantConversationTurn(role: .assistant, text: "2026-12-17：支出 ¥20.30。"),
+            ],
+            queryContext: context,
+            now: now
+        )
+        expect(&result,
+               prompt.contains("上一轮查询条件")
+                   && prompt.contains("\"operationType\":\"query_summary\"")
+                   && prompt.contains("\"start\":\"2026-12-01\"")
+                   && prompt.contains("\"kind\":\"expense\"")
+                   && prompt.contains("inherit")
+                   && prompt.count <= AssistantPromptBuilder.maxPromptCharacters,
+               "模型 Prompt 注入上一轮查询状态与增量继承规则")
+
+        let noContextPrompt = AssistantPromptBuilder.build(
+            question: "昨天午餐 25 元",
+            categories: Category.defaults,
+            accounts: Account.defaults,
+            now: now
+        )
+        expect(&result,
+               !noContextPrompt.contains("上一轮查询条件（JSON"),
+               "没有上一轮查询时不注入状态段")
+
+        let longSource = AssistantOperationDTO(
+            type: "query_transactions",
+            start: "2026-12-01",
+            end: "2026-12-17",
+            kind: "expense",
+            limit: 20,
+            query: String(repeating: "商", count: 400),
+            tag: String(repeating: "标", count: 200),
+            sort: "date_desc",
+            category: "餐饮",
+            account: "微信",
+            merchant: "星巴克"
+        )
+        let longContext = AssistantQueryContext(
+            operationType: "query_transactions",
+            kind: "expense",
+            limit: 20,
+            start: "2026-12-01",
+            end: "2026-12-17",
+            month: nil,
+            sourceOperation: longSource
+        )
+        let bounded = AssistantPromptBuilder.build(
+            question: "这笔钱用来干嘛了",
+            categories: Category.defaults,
+            accounts: Account.defaults,
+            history: [
+                AssistantConversationTurn(role: .user, text: String(repeating: "历", count: 500)),
+                AssistantConversationTurn(role: .assistant, text: String(repeating: "答", count: 500)),
+            ],
+            queryContext: longContext,
+            now: now
+        )
+        expect(&result,
+               bounded.count <= AssistantPromptBuilder.maxPromptCharacters
+                   && bounded.contains("这笔钱用来干嘛了")
+                   && bounded.contains("上一轮查询条件"),
+               "超长上下文/历史仍在上限内且保留当前问题")
+
+        // 2. inherit 增量协议解析
+        func decodeEnvelope(_ json: String) -> AssistantIntentEnvelope {
+            guard let data = json.data(using: .utf8),
+                  let envelope = try? JSONDecoder().decode(AssistantIntentEnvelope.self, from: data) else {
+                return AssistantIntentEnvelope(operations: [])
+            }
+            return envelope
+        }
+        let inheritOnly = AssistantIntentContextResolver.resolve(
+            decodeEnvelope(#"{"operations":[{"type":"query_transactions","inherit":true}]}"#),
+            context: context
+        ).operations.first
+        expect(&result,
+               inheritOnly?.type == "query_transactions"
+                   && inheritOnly?.start == "2026-12-01"
+                   && inheritOnly?.end == "2026-12-17"
+                   && inheritOnly?.kind == "expense"
+                   && inheritOnly?.limit == 5
+                   && inheritOnly?.category == "餐饮"
+                   && inheritOnly?.inherit == nil,
+               "inherit:true 继承上一轮时间/类型/数量/分类")
+
+        let inheritOverride = AssistantIntentContextResolver.resolve(
+            decodeEnvelope(#"{"operations":[{"type":"query_transactions","inherit":true,"start":"2026-11-01","end":"2026-11-30","kind":"income"}]}"#),
+            context: context
+        ).operations.first
+        expect(&result,
+               inheritOverride?.start == "2026-11-01"
+                   && inheritOverride?.end == "2026-11-30"
+                   && inheritOverride?.kind == "income"
+                   && inheritOverride?.category == nil
+                   && inheritOverride?.limit == 5,
+               "inherit 增量只覆盖变化字段，切换收支类型时清掉旧分类")
+
+        let noInherit = AssistantIntentContextResolver.resolve(
+            decodeEnvelope(#"{"operations":[{"type":"query_summary","start":"2026-10-01","end":"2026-10-31","kind":"expense"}]}"#),
+            context: context
+        ).operations.first
+        expect(&result,
+               noInherit?.start == "2026-10-01" && noInherit?.category == nil,
+               "未标记 inherit 的操作不继承上一轮条件")
+
+        let writeInherit = AssistantIntentContextResolver.resolve(
+            decodeEnvelope(#"{"operations":[{"type":"add_transaction","inherit":true,"kind":"expense","amount":25}]}"#),
+            context: context
+        ).operations.first
+        expect(&result,
+               writeInherit?.inherit == nil && writeInherit?.start == nil,
+               "写操作永不继承上一轮查询条件")
+
+        // 3. 纯指代追问与失败退路
+        let pureReference = AssistantFollowUpIntentParser.parse(
+            "这笔钱呢",
+            context: context,
+            categories: Category.defaults,
+            now: now
+        )?.operations.first
+        expect(&result,
+               pureReference?.type == "query_transactions"
+                   && pureReference?.start == "2026-12-01"
+                   && pureReference?.end == "2026-12-17"
+                   && pureReference?.kind == "expense"
+                   && pureReference?.category == "餐饮",
+               "纯指代追问继承上一轮条件并展开为明细")
+
+        let fallback = AssistantFollowUpIntentParser.failedModelFallback(
+            question: "这笔钱用来干嘛了",
+            context: context
+        )?.operations.first
+        expect(&result,
+               fallback?.type == "query_transactions"
+                   && fallback?.start == "2026-12-01"
+                   && fallback?.end == "2026-12-17"
+                   && fallback?.kind == "expense",
+               "模型解析失败时按上一轮条件退回明细查询")
+        expect(&result,
+               AssistantFollowUpIntentParser.failedModelFallback(
+                   question: "帮我设置下个月预算",
+                   context: context
+               ) == nil,
+               "非指代问题不会误用上一轮明细退路")
+
+        // 4. GBNF 语法自洽性：引用到的规则都有定义
+        let grammar = AssistantIntentGrammar.envelope
+        let ruleLines = grammar.split(separator: "\n")
+            .map(String.init)
+            .filter { $0.contains("::=") }
+        var definedRules = Set<String>()
+        for line in ruleLines {
+            let name = line.components(separatedBy: "::=").first?
+                .trimmingCharacters(in: .whitespaces) ?? ""
+            if !name.isEmpty { definedRules.insert(name) }
+        }
+        var undefinedRules: [String] = []
+        for line in ruleLines {
+            var body = line.components(separatedBy: "::=").dropFirst().joined(separator: "::=")
+            // 先移除字符类，再移除字符串字面量，剩下的标识符都是规则引用。
+            body = body.replacingOccurrences(
+                of: #"\[(?:\\.|[^\]\\])*\]"#,
+                with: " ",
+                options: .regularExpression
+            )
+            body = body.replacingOccurrences(
+                of: #"\"(?:\\.|[^\"\\])*\""#,
+                with: " ",
+                options: .regularExpression
+            )
+            let tokens = body.components(separatedBy: CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_").inverted)
+                .filter { !$0.isEmpty && $0.first?.isLetter == true }
+            for token in tokens where !definedRules.contains(token) && !undefinedRules.contains(token) {
+                undefinedRules.append(token)
+            }
+        }
+        expect(&result,
+               grammar.hasPrefix("root ::= ")
+                   && definedRules.contains("root")
+                   && definedRules.contains("operations")
+                   && definedRules.contains("operationType")
+                   && definedRules.contains("inheritMember")
+                   && undefinedRules.isEmpty,
+               "GBNF 语法含 operations/type 约束且所有引用规则已定义（未定义：\(undefinedRules)）")
     }
 
     private static func checkAutoPostGuard(_ result: inout Result, now: Date) {

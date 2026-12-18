@@ -77,81 +77,88 @@ struct CloudChatEngine: LocalAIEngine {
         var usage = ModelGenerationUsage()
         usage.effectiveMaxTokens = maxTokens
 
-        var request = URLRequest(url: endpoint.chatCompletionsURL)
-        request.httpMethod = "POST"
-        request.timeoutInterval = 90
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("Bearer \(endpoint.apiKey)", forHTTPHeaderField: "Authorization")
-        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-        let body: [String: Any] = [
-            "model": endpoint.model,
-            "stream": true,
-            "temperature": structured ? 0.1 : 0.4,
-            "max_tokens": maxTokens,
-            "messages": [
-                ["role": "user", "content": prompt],
-            ],
-        ]
-        do {
-            request.httpBody = try JSONSerialization.data(withJSONObject: body)
-        } catch {
-            diagLog("CloudChatEngine", "请求体编码失败: \(error.localizedDescription)", category: .ai, level: .error)
-            continuation.yield(.completed(ModelGenerationCompletion(finishReason: .failed, usage: usage)))
-            continuation.finish()
-            return
-        }
-
+        let attemptFormats: [Bool] = structured ? [true, false] : [false]
         diagLog(
             "CloudChatEngine",
-            "请求云端对话 模型=\(endpoint.model) prompt=\(prompt.count)字 maxTokens=\(maxTokens)",
+            "请求云端对话 模型=\(endpoint.model) prompt=\(prompt.count)字 maxTokens=\(maxTokens) structured=\(structured)",
             category: .ai
         )
 
         do {
-            let (bytes, response) = try await URLSession.shared.bytes(for: request)
-            guard let http = response as? HTTPURLResponse else {
-                continuation.yield(.completed(ModelGenerationCompletion(finishReason: .failed, usage: usage)))
-                continuation.finish()
-                return
-            }
-            guard (200..<300).contains(http.statusCode) else {
-                let snippet = await readSnippet(from: bytes, maxBytes: 600)
-                diagLog(
-                    "CloudChatEngine",
-                    "云端返回 HTTP \(http.statusCode): \(snippet)",
-                    category: .ai,
-                    level: .error
+            for includeResponseFormat in attemptFormats {
+                var request = URLRequest(url: endpoint.chatCompletionsURL)
+                request.httpMethod = "POST"
+                request.timeoutInterval = 90
+                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                request.setValue("Bearer \(endpoint.apiKey)", forHTTPHeaderField: "Authorization")
+                request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+                let body = CloudChatRequestPayload.make(
+                    model: endpoint.model,
+                    prompt: prompt,
+                    structured: structured,
+                    maxTokens: maxTokens,
+                    includeResponseFormat: includeResponseFormat
                 )
-                continuation.yield(.completed(ModelGenerationCompletion(finishReason: .failed, usage: usage)))
-                continuation.finish()
-                return
-            }
+                request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-            let contentType = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
-            let finishReason: ModelGenerationFinishReason
-            if contentType.contains("text/event-stream") {
-                finishReason = try await consumeEventStream(
-                    bytes: bytes,
-                    usage: &usage,
-                    continuation: continuation
-                )
-            } else {
-                finishReason = try await consumeFullBody(
-                    bytes: bytes,
-                    usage: &usage,
-                    continuation: continuation
-                )
+                let (bytes, response) = try await URLSession.shared.bytes(for: request)
+                guard let http = response as? HTTPURLResponse else {
+                    continuation.yield(.completed(ModelGenerationCompletion(finishReason: .failed, usage: usage)))
+                    continuation.finish()
+                    return
+                }
+                guard (200..<300).contains(http.statusCode) else {
+                    let snippet = await readSnippet(from: bytes, maxBytes: 600)
+                    diagLog(
+                        "CloudChatEngine",
+                        "云端返回 HTTP \(http.statusCode): \(snippet)",
+                        category: .ai,
+                        level: .error
+                    )
+                    if includeResponseFormat, http.statusCode == 400 || http.statusCode == 422 {
+                        // 兼容服务不识别 response_format 时去掉该字段重试一次。
+                        diagLog(
+                            "CloudChatEngine",
+                            "去掉 response_format 后重试结构化请求",
+                            category: .ai,
+                            level: .warn
+                        )
+                        continue
+                    }
+                    continuation.yield(.completed(ModelGenerationCompletion(finishReason: .failed, usage: usage)))
+                    continuation.finish()
+                    return
+                }
+
+                let contentType = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+                let finishReason: ModelGenerationFinishReason
+                if contentType.contains("text/event-stream") {
+                    finishReason = try await consumeEventStream(
+                        bytes: bytes,
+                        usage: &usage,
+                        continuation: continuation
+                    )
+                } else {
+                    finishReason = try await consumeFullBody(
+                        bytes: bytes,
+                        usage: &usage,
+                        continuation: continuation
+                    )
+                }
+                if Task.isCancelled {
+                    continuation.yield(.completed(ModelGenerationCompletion(finishReason: .cancelled, usage: usage)))
+                } else {
+                    diagLog(
+                        "CloudChatEngine",
+                        "云端对话结束 reason=\(finishReason.rawValue) generatedTok=\(usage.generatedTokens)",
+                        category: .ai
+                    )
+                    continuation.yield(.completed(ModelGenerationCompletion(finishReason: finishReason, usage: usage)))
+                }
+                continuation.finish()
+                return
             }
-            if Task.isCancelled {
-                continuation.yield(.completed(ModelGenerationCompletion(finishReason: .cancelled, usage: usage)))
-            } else {
-                diagLog(
-                    "CloudChatEngine",
-                    "云端对话结束 reason=\(finishReason.rawValue) generatedTok=\(usage.generatedTokens)",
-                    category: .ai
-                )
-                continuation.yield(.completed(ModelGenerationCompletion(finishReason: finishReason, usage: usage)))
-            }
+            continuation.yield(.completed(ModelGenerationCompletion(finishReason: .failed, usage: usage)))
             continuation.finish()
         } catch is CancellationError {
             continuation.yield(.completed(ModelGenerationCompletion(finishReason: .cancelled, usage: usage)))

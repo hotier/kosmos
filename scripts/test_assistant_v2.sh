@@ -24,9 +24,11 @@ swiftc -swift-version 6 -DDEBUG -parse-as-library \
   "$ROOT/Sources/MoneyNote/Assistant/Core/AssistantAutoPostGuard.swift" \
   "$ROOT/Sources/MoneyNote/Assistant/Understanding/AssistantRuleIntentParser.swift" \
   "$ROOT/Sources/MoneyNote/Assistant/Understanding/AssistantPromptBuilder.swift" \
+  "$ROOT/Sources/MoneyNote/Assistant/Understanding/AssistantIntentGrammar.swift" \
   "$ROOT/Sources/MoneyNote/Assistant/Understanding/AssistantIntentParser.swift" \
   "$ROOT/Sources/MoneyNote/Assistant/Understanding/AssistantIntentValidator.swift" \
   "$ROOT/Sources/MoneyNote/Assistant/Orchestration/AssistantQueryContext.swift" \
+  "$ROOT/Sources/MoneyNote/Assistant/Orchestration/AssistantContextResolver.swift" \
   "$ROOT/Tests/AssistantV2Harness/AssistantV2SelfTest.swift" \
   "$ROOT/Tests/AssistantV2Harness/HarnessMain.swift" \
   -o "$BUILD_DIR/AssistantV2Harness"

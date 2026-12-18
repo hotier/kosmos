@@ -45,6 +45,7 @@ enum AssistantFollowUpIntentParser {
         let topLimit = limitSelection(in: question)
         let categoryBreakdownRequested = requestsCategoryBreakdown(question)
         let detailRequested = requestsSpendDetail(question)
+        let referential = containsReferentialReference(question)
         let accountResolution = accountMatch(
             in: question,
             categories: categories,
@@ -57,6 +58,7 @@ enum AssistantFollowUpIntentParser {
             || hasSwitchPrefix
             || categoryBreakdownRequested
             || detailRequested
+            || referential
             || (
                 newPeriodRange != nil
                     && question.count <= 24
@@ -120,6 +122,27 @@ enum AssistantFollowUpIntentParser {
 
         if detailRequested,
            !categoryBreakdownRequested,
+           let detail = detailFollowUpOperation(
+               context: context,
+               range: range,
+               requestedKind: requestedKind,
+               category: followUpCategory,
+               account: requestedAccount
+           ) {
+            return AssistantIntentEnvelope(operations: [detail])
+        }
+
+        // 纯指代追问（“这笔钱呢”“刚才那些呢”）：没有引入新类型/时间/分类/账户等条件时，
+        // 默认继承上一轮查询条件并展开为逐笔明细。
+        if referential,
+           !categoryBreakdownRequested,
+           explicitKind == nil,
+           newPeriodRange == nil,
+           followUpCategory == nil,
+           requestedAccount == nil,
+           taggedValue(in: question, labels: ["标签", "按标签"]) == nil,
+           merchantValue(in: question) == nil,
+           topLimit.value == nil,
            let detail = detailFollowUpOperation(
                context: context,
                range: range,
@@ -596,6 +619,46 @@ enum AssistantFollowUpIntentParser {
         question.contains("分类") || question.contains("类别")
             || ["钱去哪", "去哪了", "花哪", "花在哪", "消费都去哪", "支出都去哪"]
                 .contains(where: question.contains)
+    }
+
+    /// 指代上一轮结果的通用标记词（不枚举具体问法，只识别“指回上一轮”的语言信号）。
+    private static func containsReferentialReference(_ question: String) -> Bool {
+        let cues = [
+            "这笔", "那笔", "这些", "那些", "刚才", "上面的", "上面那",
+            "前面那", "刚才那", "它们", "这一笔", "那一笔",
+        ]
+        return cues.contains(where: question.contains)
+    }
+
+    /// 模型意图解析失败且存在上一轮只读上下文时的确定性退路：
+    /// 若本轮带有指代或明细信号，就按上一轮范围列出逐笔明细，避免直接答不上来。
+    static func failedModelFallback(
+        question rawQuestion: String,
+        context: AssistantQueryContext
+    ) -> AssistantIntentEnvelope? {
+        let question = rawQuestion.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !question.isEmpty else { return nil }
+        guard requestsSpendDetail(question) || containsReferentialReference(question) else {
+            return nil
+        }
+        let range: AgentDateRange?
+        if let start = context.start, let end = context.end {
+            range = AgentDateRange(start: start, end: end)
+        } else {
+            range = nil
+        }
+        guard let operation = detailFollowUpOperation(
+            context: context,
+            range: range,
+            requestedKind: kind(in: question) ?? context.kind,
+            category: category(
+                in: question,
+                categories: [],
+                preferredKind: kind(in: question) ?? context.kind
+            ),
+            account: nil
+        ) else { return nil }
+        return AssistantIntentEnvelope(operations: [operation])
     }
 
     /// “这笔钱用来干嘛了”“具体买了什么”“看下明细”等指向上一轮收支总额的明细追问。

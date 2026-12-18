@@ -69,6 +69,8 @@ struct AssistantOperationDTO: Codable, Equatable, Sendable {
     var changes: AssistantChangesDTO?
     var total: Double?
     var text: String?
+    /// 模型增量协议：只填变化的字段，其余条件由系统从上一轮查询上下文补全。
+    var inherit: Bool?
 
     init(type: String, period: String? = nil, start: String? = nil, end: String? = nil,
          kind: String? = nil, limit: Int? = nil, query: String? = nil, month: String? = nil,
@@ -77,7 +79,7 @@ struct AssistantOperationDTO: Codable, Equatable, Sendable {
          account: String? = nil, merchant: String? = nil, note: String? = nil,
          date: String? = nil, target: AssistantTargetDTO? = nil,
          changes: AssistantChangesDTO? = nil, total: Double? = nil,
-         text: String? = nil) {
+         text: String? = nil, inherit: Bool? = nil) {
         self.type = type
         self.period = period
         self.start = start
@@ -100,5 +102,6 @@ struct AssistantOperationDTO: Codable, Equatable, Sendable {
         self.changes = changes
         self.total = total
         self.text = text
+        self.inherit = inherit
     }
 }
