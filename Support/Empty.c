@@ -1,0 +1,1 @@
+/* Dummy source file so the Xcode app target links the local SwiftPM product. */

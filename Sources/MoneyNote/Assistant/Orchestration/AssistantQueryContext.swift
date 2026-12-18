@@ -46,6 +46,13 @@ enum AssistantFollowUpIntentParser {
         let categoryBreakdownRequested = requestsCategoryBreakdown(question)
         let detailRequested = requestsSpendDetail(question)
         let referential = containsReferentialReference(question)
+        #if DEBUG
+        if question.contains("买") {
+            let debugDefer = shouldDeferToNewIntent(question, context: context)
+            let debugCodes = question.unicodeScalars.map { String($0.value, radix: 16) }.joined(separator: ",")
+            print("DBG parse question=\(question) codes=\(debugCodes) detail=\(detailRequested) defer=\(debugDefer) newPeriod=\(String(describing: newPeriodRange)) shapePrefix=\(question.hasPrefix("那"))")
+        }
+        #endif
         let accountResolution = accountMatch(
             in: question,
             categories: categories,
@@ -676,7 +683,13 @@ enum AssistantFollowUpIntentParser {
             "收入明细", "哪几项", "哪几样", "啥东西", "什么项目", "消费了啥",
             "都是啥", "都花到哪",
         ]
-        return cues.contains(where: question.contains)
+        let matched = cues.filter { question.contains($0) }
+        #if DEBUG
+        if question.contains("买") {
+            print("DBG spendCues direct=\(question.contains("买了什么")) matched=\(matched) count=\(cues.count) hasCue=\(cues.contains("买了什么"))")
+        }
+        #endif
+        return !matched.isEmpty
     }
 
     /// 把“这笔钱……”的指代转成同一时间范围与类型下的逐笔明细查询。

@@ -3,8 +3,18 @@ name: iOS CI
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - '*.md'
+      - '.gitignore'
+      - '.gitattributes'
   pull_request:
     branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - '*.md'
+      - '.gitignore'
+      - '.gitattributes'
   workflow_dispatch:
 
 permissions:
@@ -16,30 +26,26 @@ concurrency:
 
 jobs:
   harness-tests:
-    name: Harness Tests
-    runs-on: macos-latest
-    timeout-minutes: 20
+    name: Harness Tests (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Select latest stable Xcode
-        uses: maxim-lobanov/setup-xcode@v1
+      - name: Setup Swift
+        uses: swift-actions/setup-swift@v2
         with:
-          xcode-version: latest-stable
+          swift-version: '6.1'
 
       - name: Show toolchain info
-        run: |
-          swift --version
-          xcodebuild -version
-          xcrun --sdk iphoneos --show-sdk-path
+        run: swift --version
 
       - name: Run harness tests
         run: bash scripts/run_tests.sh
 
   build-ipa:
-    name: Build & Package IPA
-    needs: harness-tests
+    name: Build & Package IPA (macOS)
     runs-on: macos-latest
     timeout-minutes: 40
     env:
@@ -65,13 +71,14 @@ jobs:
             exit 1
           fi
 
-      - name: Install xtool
+      - name: Diagnostics (temporary)
+        continue-on-error: true
         run: |
-          brew install xtool-org/tap/xtool
-          xtool --version
+          swift --version
+          bash scripts/test_assistant_v2.sh || true
 
       - name: Build and package
-        run: bash scripts/build_ios.sh
+        run: bash scripts/build_xcode.sh
 
       - name: Verify artifacts
         run: |
