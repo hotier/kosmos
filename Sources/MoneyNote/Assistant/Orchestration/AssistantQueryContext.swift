@@ -46,13 +46,6 @@ enum AssistantFollowUpIntentParser {
         let categoryBreakdownRequested = requestsCategoryBreakdown(question)
         let detailRequested = requestsSpendDetail(question)
         let referential = containsReferentialReference(question)
-        #if DEBUG
-        if question.contains("买") {
-            let debugDefer = shouldDeferToNewIntent(question, context: context)
-            let debugCodes = question.unicodeScalars.map { String($0.value, radix: 16) }.joined(separator: ",")
-            print("DBG parse question=\(question) codes=\(debugCodes) detail=\(detailRequested) defer=\(debugDefer) newPeriod=\(String(describing: newPeriodRange)) shapePrefix=\(question.hasPrefix("那"))")
-        }
-        #endif
         let accountResolution = accountMatch(
             in: question,
             categories: categories,
@@ -431,22 +424,22 @@ enum AssistantFollowUpIntentParser {
     ) -> Bool {
         let withoutDates = question
             .replacingOccurrences(
-                of: #"\d{4}-\d{2}(?:-\d{2})?"#,
+                of: #"[0-9]{4}-[0-9]{2}(?:-[0-9]{2})?"#,
                 with: "",
                 options: .regularExpression
             )
             .replacingOccurrences(
-                of: #"(?:\d{4}\s*年\s*)?(?:\d{1,2}|[一二两三四五六七八九十]{1,3})\s*月\s*(?:\d{1,2}|[一二两三四五六七八九十]{1,3})\s*[日号]"#,
+                of: #"(?:[0-9]{4}\s*年\s*)?(?:[0-9]{1,2}|[一二两三四五六七八九十]{1,3})\s*月\s*(?:[0-9]{1,2}|[一二两三四五六七八九十]{1,3})\s*[日号]"#,
                 with: "",
                 options: .regularExpression
             )
             .replacingOccurrences(
-                of: #"(?:上上?个月|上?月|这个月|本月|今年|去年)?\s*(?:\d{1,2}|[一二两三四五六七八九十]{1,3})\s*[号日]"#,
+                of: #"(?:上上?个月|上?月|这个月|本月|今年|去年)?\s*(?:[0-9]{1,2}|[一二两三四五六七八九十]{1,3})\s*[号日]"#,
                 with: "",
                 options: .regularExpression
             )
             .replacingOccurrences(
-                of: #"(?:(?:今年|本年|去年|明年)\s*|\d{4}\s*年\s*)?(?:\d{1,2}|[一二两三四五六七八九十]{1,3})\s*月(?:份)?"#,
+                of: #"(?:(?:今年|本年|去年|明年)\s*|[0-9]{4}\s*年\s*)?(?:[0-9]{1,2}|[一二两三四五六七八九十]{1,3})\s*月(?:份)?"#,
                 with: "",
                 options: .regularExpression
             )
@@ -456,55 +449,40 @@ enum AssistantFollowUpIntentParser {
                 options: .regularExpression
             )
             .replacingOccurrences(
-                of: #"(?:最近|近)\s*(?:\d+|[一二三四五六七八九十两]+)\s*(?:个)?(?:天|周|月|年)"#,
+                of: #"(?:最近|近)\s*(?:[0-9]+|[一二三四五六七八九十两]+)\s*(?:个)?(?:天|周|月|年)"#,
                 with: "",
                 options: .regularExpression
             )
         let withoutLimitSlots = withoutDates
             .replacingOccurrences(
-                of: #"(?i)(?:前|top)\s*(?:\d+|[零〇一二两三四五六七八九十百千万]+)\s*(?:笔|条|项|个(?!\s*(?:月|周|天|年|星期)))"#,
+                of: #"(?i)(?:前|top)\s*(?:[0-9]+|[零〇一二两三四五六七八九十百千万]+)\s*(?:笔|条|项|个(?!\s*(?:月|周|天|年|星期)))"#,
                 with: "",
                 options: .regularExpression
             )
             .replacingOccurrences(
-                of: #"(?i)top\s*(?:\d+|[零〇一二两三四五六七八九十百千万]+)"#,
+                of: #"(?i)top\s*(?:[0-9]+|[零〇一二两三四五六七八九十百千万]+)"#,
                 with: "",
                 options: .regularExpression
             )
             .replacingOccurrences(
-                of: #"(?:\d+|[零〇一二两三四五六七八九十百千万]+)\s*(?:笔|条|项|个(?!\s*(?:月|周|天|年|星期)))"#,
+                of: #"(?:[0-9]+|[零〇一二两三四五六七八九十百千万]+)\s*(?:笔|条|项|个(?!\s*(?:月|周|天|年|星期)))"#,
                 with: "",
                 options: .regularExpression
             )
-        if withoutLimitSlots.range(
-            of: #"\d+(?:\.\d{1,2})?"#,
-            options: .regularExpression
-        ) != nil {
-            #if DEBUG
-            if question.contains("买") { print("DBG defer=numeric cleaned=\(withoutLimitSlots)") }
-            #endif
+        // 用 ASCII 字节判断阿拉伯数字。Darwin 的 ICU `.regularExpression`
+        // 对 `\d` 在部分 Swift 版本上可能与 Linux 结果不一致，导致纯中文追问被误判为含金额。
+        if withoutLimitSlots.utf8.contains(where: { $0 >= 48 && $0 <= 57 }) {
             return true
         }
         if AssistantChineseNumberParser.containsLedgerAmount(in: question) {
-            #if DEBUG
-            if question.contains("买") { print("DBG defer=ledgerAmount") }
-            #endif
             return true
         }
 
         let definitional = [
             "是什么", "什么是", "什么意思", "含义", "定义", "概念", "原理", "怎么算",
         ]
-        if definitional.contains(where: question.contains) {
-            #if DEBUG
-            if question.contains("买") { print("DBG defer=definitional matched=\(definitional.filter { question.contains($0) })") }
-            #endif
-            return true
-        }
+        if definitional.contains(where: question.contains) { return true }
         if ["消费税", "增值税", "所得税", "复利", "利率"].contains(where: question.contains) {
-            #if DEBUG
-            if question.contains("买") { print("DBG defer=tax") }
-            #endif
             return true
         }
 
@@ -513,43 +491,22 @@ enum AssistantFollowUpIntentParser {
             "哪里能省", "对比", "比较", "相比", "排行", "最低", "最小", "哪笔",
             "有哪些",
         ]
-        if completeIntent.contains(where: question.contains) {
-            #if DEBUG
-            if question.contains("买") { print("DBG defer=completeIntent matched=\(completeIntent.filter { question.contains($0) })") }
-            #endif
-            return true
-        }
+        if completeIntent.contains(where: question.contains) { return true }
         let topDependentIntent = ["最高", "最大", "一笔"]
         if topDependentIntent.contains(where: question.contains), !requestsTop(question) {
-            #if DEBUG
-            if question.contains("买") { print("DBG defer=topDependent matched=\(topDependentIntent.filter { question.contains($0) })") }
-            #endif
             return true
         }
-        if ["怎么", "如何", "帮我"].contains(where: question.contains) {
-            #if DEBUG
-            if question.contains("买") { print("DBG defer=how") }
-            #endif
-            return true
-        }
+        if ["怎么", "如何", "帮我"].contains(where: question.contains) { return true }
 
         let writeCues = [
             "记一笔", "记一下", "记账", "新增交易", "新增一笔", "删除", "删掉", "修改",
             "设为", "设成", "设置预算", "调整预算", "入账",
         ]
-        if writeCues.contains(where: question.contains) {
-            #if DEBUG
-            if question.contains("买") { print("DBG defer=write matched=\(writeCues.filter { question.contains($0) })") }
-            #endif
-            return true
-        }
+        if writeCues.contains(where: question.contains) { return true }
 
         let trendCues = ["趋势", "走势", "逐月", "每月", "变化"]
         if context.operationType != "query_monthly_trend",
            trendCues.contains(where: question.contains) {
-            #if DEBUG
-            if question.contains("买") { print("DBG defer=trend matched=\(trendCues.filter { question.contains($0) })") }
-            #endif
             return true
         }
         return false
@@ -718,13 +675,7 @@ enum AssistantFollowUpIntentParser {
             "收入明细", "哪几项", "哪几样", "啥东西", "什么项目", "消费了啥",
             "都是啥", "都花到哪",
         ]
-        let matched = cues.filter { question.contains($0) }
-        #if DEBUG
-        if question.contains("买") {
-            print("DBG spendCues direct=\(question.contains("买了什么")) matched=\(matched) count=\(cues.count) hasCue=\(cues.contains("买了什么"))")
-        }
-        #endif
-        return !matched.isEmpty
+        return cues.contains(where: question.contains)
     }
 
     /// 把“这笔钱……”的指代转成同一时间范围与类型下的逐笔明细查询。
