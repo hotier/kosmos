@@ -166,8 +166,8 @@ struct AssistantToolAgentClient {
             ))
         }
         if let error = outcome.error {
-            let status: DebugAITraceStatus = error == .cancelled ? .cancelled : .failed
             #if DEBUG
+            let status: DebugAITraceStatus = error == .cancelled ? .cancelled : .failed
             finishTrace(
                 status,
                 rawOutput: outcome.answer,
