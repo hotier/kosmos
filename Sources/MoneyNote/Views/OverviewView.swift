@@ -59,7 +59,7 @@ struct OverviewView: View {
             HStack {
                 Label("结余", systemImage: "equal.circle")
                 Spacer()
-                Text("¥\(Money.grouped(monthSummary.income - monthSummary.expense))")
+                Text(Money.currency(monthSummary.income - monthSummary.expense))
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
             }
@@ -90,7 +90,7 @@ struct OverviewView: View {
                         .frame(width: 24)
                     Text(account.name)
                     Spacer()
-                    Text("¥\(Money.grouped(store.accountBalance(account.id)))")
+                    Text(Money.currency(store.accountBalance(account.id)))
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
                 }
@@ -99,7 +99,7 @@ struct OverviewView: View {
                 Label("净资产", systemImage: "chart.bar.fill")
                     .fontWeight(.semibold)
                 Spacer()
-                Text("¥\(Money.grouped(store.netWorth))")
+                Text(Money.currency(store.netWorth))
                     .fontWeight(.semibold)
                     .monospacedDigit()
             }

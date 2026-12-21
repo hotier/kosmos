@@ -18,6 +18,11 @@ enum Money {
         formatter.maximumFractionDigits = 2
         return formatter.string(from: NSNumber(value: Double(abs(cents)) / 100)) ?? display(cents)
     }
+
+    /// 带正负号的人民币展示，例如 `-¥1,234.50`；余额、净资产、结余等可为负的金额使用。
+    static func currency(_ cents: Int) -> String {
+        "\(cents < 0 ? "-" : "")¥\(grouped(cents))"
+    }
 }
 
 enum MonthFormatter {

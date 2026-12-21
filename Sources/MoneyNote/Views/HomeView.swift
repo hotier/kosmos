@@ -310,7 +310,7 @@ struct HomeView: View {
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text("结余").font(.caption).foregroundStyle(.secondary)
-                Text(hideAmount ? "¥••••" : "¥\(Money.grouped(currentSummary.income - currentSummary.expense))")
+                Text(hideAmount ? "¥••••" : Money.currency(currentSummary.income - currentSummary.expense))
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.primary)
                     .monospacedDigit()

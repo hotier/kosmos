@@ -39,7 +39,7 @@ struct AssetsView: View {
                             }
                             .buttonStyle(.plain)
                             .contentShape(Rectangle())
-                            .accessibilityLabel("\(item.account.name)，余额 \(Money.grouped(item.balance))")
+                            .accessibilityLabel("\(item.account.name)，余额 \(Money.currency(item.balance))")
                             .accessibilityHint("轻点编辑账户")
                         }
                     }
@@ -75,20 +75,29 @@ struct AssetsView: View {
 
     // MARK: 净资产卡
     private var netWorthCard: some View {
-        GlassCard {
+        ContentCard {
             VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
                 Text("净资产")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
-                Text("¥" + Money.grouped(store.netWorth))
+                Text(Money.currency(store.netWorth))
                     .font(.system(.largeTitle, design: .rounded).weight(.bold))
                     .monospacedDigit()
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(store.netWorth < 0 ? Theme.expense : .primary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.6)
+                    .accessibilityLabel("净资产 \(Money.currency(store.netWorth))")
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    private func accountSubtitle(_ account: Account) -> String {
+        let code = account.currency.uppercased()
+        if code == "CNY" {
+            return "CNY"
+        }
+        return "\(code) · 按汇率折算为 CNY"
     }
 
     // MARK: 账户行
@@ -104,17 +113,23 @@ struct AssetsView: View {
                 Text(account.name)
                     .font(.body)
                     .foregroundStyle(.primary)
-                Text(account.currency)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Text(accountSubtitle(account))
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
             }
 
             Spacer(minLength: 12)
 
-            Text("¥" + Money.grouped(balance))
+            Text(Money.currency(balance))
                 .font(.body)
                 .monospacedDigit()
                 .foregroundStyle(balance < 0 ? Theme.expense : .primary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
 
             Image(systemName: "chevron.right")
                 .font(.caption.weight(.semibold))
