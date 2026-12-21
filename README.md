@@ -9,10 +9,15 @@
 ```
 MoneyNote/
 ├── Package.swift                      # SwiftPM 清单（iOS 26 部署目标）
-├── xtool.yml                          # xtool 配置（bundleID）
-├── .github/workflows/ios-ci.yml       # GitHub Actions：macOS 云端 CI（自测 + 编译打包 IPA）
+├── MoneyNote.xcodeproj/               # Xcode 工程（macOS 构建 / 云端 CI 使用）
+├── Support/
+│   ├── Info.plist                     # Xcode 工程 Info.plist（含相机/相册/定位权限描述）
+│   └── Empty.c                        # 空源文件，用于让 Xcode App target 链接本地 SwiftPM 包
+├── xtool.yml                          # xtool 配置（bundleID，本地开发/调试用）
+├── .github/workflows/ios-ci.yml       # GitHub Actions：Linux 自测 + macOS Xcode 编译打包
 ├── scripts/
-│   ├── build_ios.sh                   # 通用构建 + 打包脚本（macOS / WSL）
+│   ├── build_xcode.sh                 # macOS / CI：xcodebuild 编译并打包
+│   ├── build_ios.sh                   # 本地 xtool 构建 + 打包（macOS / WSL）
 │   ├── build_wsl.sh                   # WSL 入口（注入 swiftly PATH / 自动检测本机代理）
 │   ├── run_tests.sh                   # 运行全部纯 Foundation 自测脚本
 │   └── test_*.sh                      # 各模块自测脚本
@@ -126,21 +131,23 @@ MoneyNote/
 - 路由：`local` 只用本地引擎；`cloud` 只用云端；`auto` 配了 Key 时云端优先、失败自动回退本地；`off` 不调用任何模型。
 - API Key 只保存在本机钥匙串（`CloudCredentialStore`），不写入 `moneynote.json`；旧版明文配置会在读取时自动迁移进钥匙串。
 
-### 构建时框架嵌入（重要）
-`scripts/build_ios.sh` 在 `xtool dev build` 之后、打包 ipa 之前：
-1. 把 `.build/.../llama.framework` 拷入 `xtool/MoneyNote.app/Frameworks/`（否则真机 dyld 找不到 `@rpath/llama.framework/llama`）。
-2. 用 `plutil` 向 `Info.plist` 注入 `NSCameraUsageDescription` / `NSPhotoLibraryUsageDescription` / `NSLocationWhenInUseUsageDescription`（相机/相册/定位权限）。
+### 构建时框架嵌入与权限（重要）
+- **Xcode 工程（`scripts/build_xcode.sh`）**：`xcodebuild` 会链接并嵌入 `llama.xcframework`；脚本仍会检查 `MoneyNote.app/Frameworks/llama.framework/llama`，缺失时从 DerivedData 兜底拷贝（否则真机 dyld 找不到 `@rpath/llama.framework/llama`）。相机 / 相册 / 定位三项权限描述写在 `Support/Info.plist` 中，脚本用 `plutil` 校验。
+- **xtool 本地链路（`scripts/build_ios.sh`）**：在 `xtool dev build` 之后、打包 ipa 之前，把 `.build/.../llama.framework` 拷入 `xtool/MoneyNote.app/Frameworks/`，并用 `plutil` 向 `Info.plist` 注入 `NSCameraUsageDescription` / `NSPhotoLibraryUsageDescription` / `NSLocationWhenInUseUsageDescription`。
 
 ---
 
 ## 二、构建环境
 
-项目使用 [xtool](https://github.com/xtool-org/xtool) 将 SwiftPM 工程编译为 iOS App，支持两种开发环境：
+项目同时提供 **Xcode 工程** 与 **xtool** 两条构建链路：
+
+- **Xcode 工程（`MoneyNote.xcodeproj` + `scripts/build_xcode.sh`）**：用于 macOS 本地构建、云端 CI 编译打包，直接使用 Xcode 工具链与 iOS SDK。
+- **xtool（`scripts/build_ios.sh`）**：只用于本地开发和调试（WSL / macOS 均可），与 `xtool dev run` 真机调试链路保持一致。
 
 | 环境 | 适用场景 | 依赖 |
 |------|----------|------|
-| **macOS（推荐）** | 本地开发、`xtool dev run` 真机调试 | Xcode 26+（含 iOS 26 SDK）、Swift、xtool |
-| **WSL2 / Ubuntu 26.04** | 无 Mac 设备时的本地构建 | Swift 6.4.3（swiftly）、xtool 1.24+、Darwin SDK（首次自动下载） |
+| **macOS（推荐）** | 本地开发、Xcode 构建、`xtool dev run` 真机调试 | Xcode 26+（含 iOS 26 SDK）；xtool 可选（仅真机调试/本地 xtool 构建需要） |
+| **WSL2 / Ubuntu 26.04** | 无 Mac 设备时的本地开发与 xtool 构建 | Swift 6.4.3（swiftly）、xtool 1.24+、Darwin SDK（首次自动下载） |
 
 **云端 CI** 使用 GitHub Actions 托管的 `macos-latest` + Xcode，无需自备 Mac 即可完成自测和编译打包，见下一节。
 
@@ -156,21 +163,22 @@ cd kosmos
 xcrun --sdk iphoneos --show-sdk-path
 swift --version
 
-# 3. 安装 xtool
-brew install xtool-org/tap/xtool
-xtool --version
-
-# 4. 运行纯 Foundation 自测（不需要 xtool）
+# 3. 运行纯 Foundation 自测
 bash scripts/run_tests.sh
 
-# 5. 编译并打包（生成 xtool/MoneyNote.app 与 xtool/MoneyNote.ipa）
-bash scripts/build_ios.sh
+# 4. 用 Xcode 编译并打包（生成 xtool/MoneyNote.app 与 xtool/MoneyNote.ipa）
+bash scripts/build_xcode.sh
+
+# 5. （可选）仅真机调试 / 本地 xtool 构建时安装 xtool
+brew install xtool-org/tap/xtool
+xtool --version
 ```
 
 说明：
-- `xtool dev build` 不需要登录 Apple 账号；只有 `xtool dev run` / `build --sign` 签名安装才需要 `xtool auth login`。
-- 需要 Release 配置时：`MONEYNOTE_CONFIGURATION=release bash scripts/build_ios.sh`。
-- SwiftPM 首次构建会自动下载 `Package.swift` 中声明的官方 `llama.xcframework`（含 checksum 校验）。
+- 可直接用 Xcode 打开 `MoneyNote.xcodeproj`（共享 Scheme `MoneyNote`）。
+- `xcodebuild` / `xtool dev build` 的普通构建都不需要登录 Apple 账号；只有 `xtool dev run` / 签名安装才需要 `xtool auth login`。
+- 需要 Release 配置时：`MONEYNOTE_CONFIGURATION=release bash scripts/build_xcode.sh`（xtool 链路同理）。
+- SwiftPM / Xcode 首次构建会自动拉取 `Package.swift` 中声明的官方 `llama.xcframework`（含 checksum 校验）。
 
 ### 2.2 WSL2 / Linux（可选）
 
@@ -201,7 +209,22 @@ wsl.exe -d Ubuntu-26.04 -- bash /mnt/<盘符>/<仓库路径>/MoneyNote/scripts/b
 
 ## 三、构建、测试与打包
 
-### 3.1 一键构建脚本（macOS / WSL 通用）
+### 3.1 一键构建脚本
+
+**Xcode 工程（macOS / 云端 CI 使用）：**
+
+```bash
+bash scripts/build_xcode.sh
+```
+
+脚本会依次：
+1. 用 `xcodebuild -project MoneyNote.xcodeproj -scheme MoneyNote -sdk iphoneos` 未签名编译；
+2. 把 `DerivedData/Build/Products/<Configuration>-iphoneos/MoneyNote.app` 整理到 `xtool/MoneyNote.app`；
+3. 确认 `llama.framework/llama` 位于 `MoneyNote.app/Frameworks/`（缺失时从 DerivedData 兜底拷贝）；
+4. 用 `plutil` 校验 `Support/Info.plist` 中的相机 / 相册 / 定位权限描述；
+5. 打包 `Payload/MoneyNote.app` 为 `xtool/MoneyNote.ipa`。
+
+**xtool 本地链路（本地开发 / WSL）：**
 
 ```bash
 bash scripts/build_ios.sh
@@ -215,11 +238,11 @@ bash scripts/build_wsl.sh
 3. 用 `plutil` 注入相机 / 相册 / 定位权限描述到 `Info.plist`；
 4. 打包 `Payload/MoneyNote.app` 为 `xtool/MoneyNote.ipa`。
 
-产物：
+产物（两条链路相同）：
 - `xtool/MoneyNote.app` —— 未签名 `.app`，可用于模拟器 / 后续自行签名
 - `xtool/MoneyNote.ipa` —— 未签名 `.ipa`，用于分发或重签名（仓库不保存签名证书）
 
-只做编译类型检查：执行到 `xtool dev build` 输出 `Build complete!` 即可。
+只做编译类型检查：xtool 链路执行到 `xtool dev build` 输出 `Build complete!`，Xcode 链路执行到 `xcodebuild` 输出 `** BUILD SUCCEEDED **` 即可。
 
 ### 3.2 本地自测
 
@@ -238,9 +261,9 @@ bash scripts/test_entry_runtime.sh <测试目录>
 
 工作流文件：[`.github/workflows/ios-ci.yml`](.github/workflows/ios-ci.yml)
 
-- **触发**：推送到 `main`、针对 `main` 的 Pull Request、或手动 `workflow_dispatch`。
-- **Job 1 `harness-tests`**（`macos-latest`）：选择最新稳定 Xcode，执行 `bash scripts/run_tests.sh` 校验全部自测。
-- **Job 2 `build-ipa`**（依赖 Job 1 通过，`macos-latest`）：`brew install xtool-org/tap/xtool`，执行 `bash scripts/build_ios.sh`，校验 IPA、`llama.framework` 与三项 `Info.plist` 权限后上传产物。
+- **触发**：推送到 `main`、针对 `main` 的 Pull Request、或手动 `workflow_dispatch`；仅修改 `docs/`、根目录 `*.md`、`.gitignore`、`.gitattributes` 时不触发。同一分支新推送会取消旧运行。
+- **Job 1 `harness-tests`**（`ubuntu-24.04`，Swift 6.1）：执行 `bash scripts/run_tests.sh` 校验全部纯 Foundation 自测。
+- **Job 2 `build-ipa`**（`macos-latest`，与 Job 1 并行）：选择最新稳定 Xcode，执行 `bash scripts/build_xcode.sh`，校验 IPA、`llama.framework` 与三项 `Info.plist` 权限后上传产物。
 - **产物下载**：在 Actions 运行详情页下载 Artifacts，或使用 CLI：
   ```bash
   gh run download --repo hotier/kosmos --name MoneyNote-ipa-<commit-sha>
@@ -322,5 +345,6 @@ GlassEffectContainer(spacing: 20) { /* ... */ }
 | 首次构建卡住 | WSL 下正在下载 Darwin SDK | 配置代理 `http_proxy/https_proxy` 后重试；macOS 直接使用 Xcode SDK |
 | `wsl: Failed to translate '\WINDOWS'` | Windows PATH 泄漏进 WSL | 用 `env -i` 清空环境再进 WSL，或直接调用 `scripts/build_wsl.sh` |
 | macOS 报找不到 iOS SDK | 未安装或未选择 Xcode | 安装 Xcode 26+ 并确认 `xcrun --sdk iphoneos --show-sdk-path` 有输出 |
-| CI 找不到 xtool | 未安装 Homebrew 包 | 工作流已执行 `brew install xtool-org/tap/xtool`；本地同样安装 |
+| CI 找不到 Xcode / iOS 26 SDK | runner 或 `setup-xcode` 选择的 Xcode 过旧 | 工作流已选择 `latest-stable`；本地确认 `xcodebuild -version` 与 `xcrun --sdk iphoneos --show-sdk-version` ≥ 26 |
+| CI Linux 自测 `Setup Swift` 报 Ubuntu 版本不支持 | `ubuntu-latest` 镜像版本过新 | 工作流已固定 `runs-on: ubuntu-24.04` |
 | 引号语法错误 | 内联命令里含特殊字符 | 使用 `scripts/build_wsl.sh` / `scripts/build_ios.sh` 脚本文件而非内联 |

@@ -71,12 +71,6 @@ jobs:
             exit 1
           fi
 
-      - name: Diagnostics (temporary)
-        continue-on-error: true
-        run: |
-          swift --version
-          bash scripts/test_assistant_v2.sh || true
-
       - name: Build and package
         run: bash scripts/build_xcode.sh
 
