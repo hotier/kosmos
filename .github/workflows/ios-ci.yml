@@ -3,6 +3,7 @@ name: iOS CI
 on:
   push:
     branches: [main]
+    tags: ['v*']
     paths-ignore:
       - 'docs/**'
       - '*.md'
@@ -49,7 +50,7 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 40
     env:
-      MONEYNOTE_CONFIGURATION: debug
+      MONEYNOTE_CONFIGURATION: ${{ startsWith(github.ref, 'refs/tags/v') && 'release' || 'debug' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -76,7 +77,7 @@ jobs:
 
       - name: Verify artifacts
         run: |
-          test -d xtool/MoneyNote.app
+          test -x xtool/MoneyNote.app/MoneyNote
           test -f xtool/MoneyNote.ipa
           test -f xtool/MoneyNote.app/Frameworks/llama.framework/llama
           /usr/libexec/PlistBuddy -c 'Print :NSCameraUsageDescription' xtool/MoneyNote.app/Info.plist
@@ -92,10 +93,61 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      - name: Package app bundle
+        run: (cd xtool && rm -f MoneyNote.app.zip && zip -qry MoneyNote.app.zip MoneyNote.app)
+
       - name: Upload app bundle
         uses: actions/upload-artifact@v4
         with:
           name: MoneyNote-app-${{ github.sha }}
-          path: xtool/MoneyNote.app
+          path: xtool/MoneyNote.app.zip
           if-no-files-found: error
           retention-days: 14
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [harness-tests, build-ipa]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: MoneyNote-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Prepare release assets
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          test -f release-assets/MoneyNote.ipa
+          test -f release-assets/MoneyNote.app.zip
+          cp release-assets/MoneyNote.ipa "dist/MoneyNote-${GITHUB_REF_NAME}.ipa"
+          cp release-assets/MoneyNote.app.zip "dist/MoneyNote-${GITHUB_REF_NAME}-app.zip"
+          (cd dist && sha256sum * > SHA256SUMS.txt)
+          ls -lh dist
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            EXTRA_ARGS=""
+            case "$TAG" in
+              *-*) EXTRA_ARGS="--prerelease" ;;
+            esac
+            gh release create "$TAG" dist/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "MoneyNote ${TAG}" \
+              --generate-notes \
+              --verify-tag \
+              $EXTRA_ARGS
+          fi

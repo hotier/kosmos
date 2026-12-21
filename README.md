@@ -14,7 +14,7 @@ MoneyNote/
 │   ├── Info.plist                     # Xcode 工程 Info.plist（含相机/相册/定位权限描述）
 │   └── Empty.c                        # 空源文件，用于让 Xcode App target 链接本地 SwiftPM 包
 ├── xtool.yml                          # xtool 配置（bundleID，本地开发/调试用）
-├── .github/workflows/ios-ci.yml       # GitHub Actions：Linux 自测 + macOS Xcode 编译打包
+├── .github/workflows/ios-ci.yml       # GitHub Actions：Linux 自测 + macOS Xcode 编译打包 + tag Release
 ├── scripts/
 │   ├── build_xcode.sh                 # macOS / CI：xcodebuild 编译并打包
 │   ├── build_ios.sh                   # 本地 xtool 构建 + 打包（macOS / WSL）
@@ -261,14 +261,23 @@ bash scripts/test_entry_runtime.sh <测试目录>
 
 工作流文件：[`.github/workflows/ios-ci.yml`](.github/workflows/ios-ci.yml)
 
-- **触发**：推送到 `main`、针对 `main` 的 Pull Request、或手动 `workflow_dispatch`；仅修改 `docs/`、根目录 `*.md`、`.gitignore`、`.gitattributes` 时不触发。同一分支新推送会取消旧运行。
+- **触发**：推送到 `main`、推送 `v*` 标签、针对 `main` 的 Pull Request、或手动 `workflow_dispatch`；仅修改 `docs/`、根目录 `*.md`、`.gitignore`、`.gitattributes` 时不触发。同一分支新推送会取消旧运行。
 - **Job 1 `harness-tests`**（`ubuntu-24.04`，Swift 6.1）：执行 `bash scripts/run_tests.sh` 校验全部纯 Foundation 自测。
 - **Job 2 `build-ipa`**（`macos-latest`，与 Job 1 并行）：选择最新稳定 Xcode，执行 `bash scripts/build_xcode.sh`，校验 IPA、`llama.framework` 与三项 `Info.plist` 权限后上传产物。
 - **产物下载**：在 Actions 运行详情页下载 Artifacts，或使用 CLI：
   ```bash
   gh run download --repo hotier/kosmos --name MoneyNote-ipa-<commit-sha>
   ```
-  产物保留 14 天：`MoneyNote-ipa-<sha>`（`.ipa`）与 `MoneyNote-app-<sha>`（`.app`）。
+  产物保留 14 天：`MoneyNote-ipa-<sha>`（`.ipa`）与 `MoneyNote-app-<sha>`（`.app.zip`）。
+- **GitHub Release**：推送 `v*` 标签（如 `v1.0.0`）时，两个 Job 通过后由 `publish-release` Job 自动创建 Release，使用 Release 配置编译并上传：
+  - `MoneyNote-<tag>.ipa`
+  - `MoneyNote-<tag>-app.zip`
+  - `SHA256SUMS.txt`
+  标签含 `-`（如 `v1.0.0-beta.1`）时自动标记为 prerelease；重复运行会更新已有 Release 的附件。
+  ```bash
+  git tag -a v1.0.0 -m "MoneyNote v1.0.0"
+  git push origin v1.0.0
+  ```
 - **签名说明**：CI 中不保存 Apple 开发者证书，产出为未签名包；真机安装需自行重签名或通过 `xtool auth login && xtool dev run` 部署。
 
 > 开发约定：后续开发直接在主分支 `main` 进行；构建产物（`.build/`、`xtool/`）、模型权重（`*.gguf`、`Models/`）和临时文件不入库。
